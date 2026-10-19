@@ -1,0 +1,5 @@
+.DS_Store
+node_modules/
+
+# Local copies made by `wiki.mjs init --upgrade` / "Update AGENTS.md and CLAUDE.md"
+**/.wiki/backup/

@@ -1,0 +1,27 @@
+# Agent Architecture Context - Atomic Docs System
+
+Este documento ayuda a los agentes IA (como Antigravity) a entender la arquitectura del sistema.
+El sistema implementa el patrón LLM Wiki (ver `README.md`).
+
+## Componentes Clave
+- `wiki-core.js`: Lógica pura compartida entre navegador (`window.WikiCore`) y CLI (`require`): parseo de frontmatter, extracción de `[[links]]`, grafo con backlinks, búsqueda BM25, lint, `renderIndex`, plantillas (`AGENTS_TEMPLATE`, `pageTemplate`). Sin dependencias.
+- `wiki.mjs`: CLI para agentes (`init`, `search`, `context`, `show`, `new`, `index`, `lint`, `log`, `stats`). `init` se copia a sí misma a `<wiki>/.wiki/bin/`.
+- `editor.js`: Editor Live Preview tipo Obsidian sobre CodeMirror 6 (`window.WikiEditor.create`). Extiende el parser markdown con nodos `Frontmatter` y `WikiLink`; las decoraciones ocultan la sintaxis salvo donde está el cursor.
+- `graph.js`: `window.GraphView` (canvas + d3-force) para el grafo global y el local.
+- `vendor/codemirror.bundle.js`: CodeMirror + d3-force empaquetados como `window.CM` (ver `vendor/README.md`).
+- `app.js`: UI. Estado en memoria (`documents`, `rawFiles`, `graph`, `searchIndex`, `lintIssues`, `navHistory`, `viewMode`).
+- `index.html`: Layout principal, modales (New Page, Lint) y contenedores de UI.
+- `style.css`: Scrollbars, preview de Markdown, `.wikilink` / `.wikilink.broken`, resultados de búsqueda.
+
+## Flujos Críticos
+- **Carga**: `openFolder()` / `loadRecentFolder()` → `useDirectory()` → `scanAndRenderDirectory()` lee todos los `.md` con la File System Access API → `refreshGraph()`.
+- **Autoguardado**: `debounceAutosave()` dispara `saveCurrentDoc(true)` tras 1.5s; después `refreshGraph()` y `scheduleIndexRebuild()` (regenera `index.md` + `.wiki/graph.json` si la carpeta ya tiene índice).
+- **Navegación**: `tryNavigate()` busca el id; si no existe y tiene prefijo conocido, abre el modal New Page prellenado. `selectFile()` mantiene `navHistory` (atrás/adelante).
+- **Editor**: `editor.setDoc()` al abrir; `onChange` → `handleEditorChange()` actualiza el documento en memoria y programa el autoguardado. `editor.refresh()` tras `refreshGraph()` para repintar enlaces rotos.
+- **Atajos** (fase de captura en `document`): ⌘S guardar, ⌘O quick switcher, ⌘P paleta, ⌘G grafo, ⌘E lectura/edición, ⌘⌥←/→ historial.
+- **Wiki ops**: `initWiki()`, `rebuildIndex()`, `openLintModal()`, `copySearchContext()`.
+
+## Consideraciones de Diseño
+- "Local-first". No hay backend; los ficheros markdown en disco son la fuente de verdad.
+- Toda la lógica de dominio va en `wiki-core.js` para que la app y la CLI den resultados idénticos.
+- Carpetas ocultas (`.wiki`, `.git`, `.obsidian`) y `raw/assets/` no se muestran en el árbol.

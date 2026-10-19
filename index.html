@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Atomic Docs System | AI Ready</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='4' fill='%233b82f6'/%3E%3Cellipse cx='16' cy='16' rx='14' ry='5' fill='none' stroke='%2360a5fa' stroke-width='2'/%3E%3Cellipse cx='16' cy='16' rx='14' ry='5' fill='none' stroke='%2360a5fa' stroke-width='2' transform='rotate(60 16 16)'/%3E%3Cellipse cx='16' cy='16' rx='14' ry='5' fill='none' stroke='%2360a5fa' stroke-width='2' transform='rotate(-60 16 16)'/%3E%3C/svg%3E">
+
+  <!-- Tailwind CSS (Styling) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Marked.js (Markdown Parsing) -->
+  <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+
+  <!-- Highlight.js (Code Highlighting) -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+
+  <!-- FontAwesome (Icons) -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+
+  <!-- CodeMirror 6 + d3-force, bundled locally (see vendor/README.md) -->
+  <script src="vendor/codemirror.bundle.js"></script>
+
+  <link rel="stylesheet" href="style.css">
+</head>
+
+<body class="bg-gray-900 text-gray-100 h-screen flex flex-col overflow-hidden font-sans">
+
+  <!-- Header -->
+  <header class="h-14 bg-gray-800 border-b border-gray-700 flex items-center justify-between px-4 flex-shrink-0">
+    <div class="flex items-center space-x-3">
+      <i class="fa-solid fa-atom text-blue-500 text-2xl"></i>
+      <h1 class="text-xl font-bold tracking-wide">Atomic <span class="text-blue-400">Docs</span> System</h1>
+    </div>
+    <div class="flex space-x-3">
+      <button onclick="openQuickSwitcher()" id="quickSwitcherBtn" disabled
+        class="bg-gray-900 hover:bg-gray-700 disabled:opacity-40 disabled:cursor-not-allowed text-gray-400 px-3 py-1.5 rounded text-sm border border-gray-700 transition flex items-center gap-2 w-56"
+        title="Quick switcher (Ctrl/Cmd+O)">
+        <i class="fa-solid fa-magnifying-glass text-xs"></i> <span class="flex-1 text-left">Open page…</span>
+        <kbd class="kbd">⌘O</kbd>
+      </button>
+      <button id="openFolderBtn" onclick="openFolder()"
+        class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-1.5 rounded text-sm font-semibold shadow-lg transition flex items-center gap-2"
+        title="Open a local directory">
+        <i class="fa-solid fa-folder-open"></i> Open Folder
+      </button>
+      <button id="initWikiBtn" onclick="initWiki()" disabled
+        class="bg-gray-700 hover:bg-gray-600 disabled:opacity-40 disabled:cursor-not-allowed text-gray-200 px-3 py-1.5 rounded text-sm border border-gray-600 transition flex items-center gap-2"
+        title="Turn this folder into an LLM Wiki (AGENTS.md, raw/, wiki/, index, log, way of working)">
+        <i class="fa-solid fa-wand-magic-sparkles"></i> Init Wiki
+      </button>
+      <button id="graphBtn" onclick="toggleGraphView()" disabled
+        class="bg-gray-700 hover:bg-gray-600 disabled:opacity-40 disabled:cursor-not-allowed text-gray-200 px-3 py-1.5 rounded text-sm border border-gray-600 transition flex items-center gap-2"
+        title="Graph view (Ctrl/Cmd+G)">
+        <i class="fa-solid fa-diagram-project"></i> Graph
+      </button>
+      <button id="rebuildIndexBtn" onclick="rebuildIndex()" disabled
+        class="bg-gray-700 hover:bg-gray-600 disabled:opacity-40 disabled:cursor-not-allowed text-gray-200 px-3 py-1.5 rounded text-sm border border-gray-600 transition flex items-center gap-2"
+        title="Regenerate index.md and .wiki/graph.json">
+        <i class="fa-solid fa-list-ul"></i> Index
+      </button>
+      <button id="lintBtn" onclick="openLintModal()" disabled
+        class="relative bg-gray-700 hover:bg-gray-600 disabled:opacity-40 disabled:cursor-not-allowed text-gray-200 px-3 py-1.5 rounded text-sm border border-gray-600 transition flex items-center gap-2"
+        title="Wiki health check: broken links, orphans, missing summaries, pending sources">
+        <i class="fa-solid fa-stethoscope"></i> Lint
+        <span id="lintBadge" class="hidden absolute -top-2 -right-2 bg-red-600 text-white text-[10px] font-bold rounded-full px-1.5 leading-4"></span>
+      </button>
+      <div class="h-8 w-px bg-gray-700 mx-1"></div>
+      <div class="flex flex-col justify-center items-end px-2">
+        <span class="text-[10px] text-gray-500 uppercase font-bold leading-none mb-1">Context Size</span>
+        <span id="projectTotalTokens" class="text-xs font-mono text-green-400 leading-none">0 tokens</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <div class="flex flex-1 overflow-hidden">
+
+    <!-- Left Sidebar (File Tree + Search) -->
+    <aside class="w-64 bg-gray-800 border-r border-gray-700 flex flex-col flex-shrink-0">
+      <!-- Folder Info Area -->
+      <div class="p-3 border-b border-gray-700 bg-gray-900 flex items-center gap-2">
+        <i class="fa-solid fa-folder text-blue-400"></i>
+        <span id="currentFolderName" class="text-sm font-semibold text-gray-300 truncate">No folder opened</span>
+      </div>
+
+      <!-- Search + New Page -->
+      <div class="p-2 border-b border-gray-700 flex flex-col gap-2">
+        <div class="relative">
+          <i class="fa-solid fa-magnifying-glass absolute left-2 top-2 text-gray-500 text-xs"></i>
+          <input type="search" id="searchInput" disabled placeholder="Search… (tag:x type:adr)"
+            class="w-full bg-gray-900 border border-gray-600 text-gray-200 text-xs pl-7 pr-2 py-1.5 rounded focus:border-blue-500 focus:outline-none disabled:opacity-50">
+        </div>
+        <button id="newFileBtn" onclick="openNewFileModal()" disabled
+          class="w-full bg-gray-700 hover:bg-gray-600 disabled:opacity-50 disabled:cursor-not-allowed text-gray-200 text-xs py-1.5 rounded transition flex items-center justify-center gap-2 border border-gray-600">
+          <i class="fa-solid fa-plus-circle"></i> New Page
+        </button>
+      </div>
+
+      <div class="flex-1 overflow-y-auto p-2 space-y-4" id="fileList">
+        <!-- Dynamically populated by JS -->
+      </div>
+      <div class="flex-1 overflow-y-auto p-2 hidden" id="searchResults">
+        <!-- Search results, populated by JS -->
+      </div>
+    </aside>
+
+    <!-- Editor Area -->
+    <main class="flex-1 flex flex-col min-w-0" id="editorContainer" style="display:none;">
+      <!-- Editor Toolbar -->
+      <div class="h-10 bg-gray-800 border-b border-gray-700 flex items-center justify-between px-3 gap-3">
+        <div class="flex flex-1 items-center gap-2 overflow-hidden">
+          <button onclick="navigateHistory(-1)" id="backBtn" class="toolbar-btn" title="Back (Ctrl/Cmd+Alt+←)"><i class="fa-solid fa-arrow-left"></i></button>
+          <button onclick="navigateHistory(1)" id="forwardBtn" class="toolbar-btn" title="Forward (Ctrl/Cmd+Alt+→)"><i class="fa-solid fa-arrow-right"></i></button>
+          <span id="currentFileName" class="text-sm font-mono text-blue-300 truncate ml-1">No file selected</span>
+          <span id="unsavedIndicator" class="text-yellow-500 text-xs hidden whitespace-nowrap"><i
+              class="fa-solid fa-circle text-[8px]"></i> Unsaved</span>
+        </div>
+        <div class="flex items-center gap-3">
+          <div id="fileTokenCount"
+            class="text-[11px] font-mono text-gray-500 border border-gray-700 px-2 py-0.5 rounded">0 tkn</div>
+          <div class="flex gap-1 text-gray-400 text-sm bg-gray-900 rounded p-1 shadow-inner border border-gray-700">
+            <button onclick="setViewMode('live')" id="viewModeLiveBtn" class="view-mode-btn" title="Live preview (Ctrl/Cmd+E)"><i class="fa-solid fa-pen-nib"></i></button>
+            <button onclick="setViewMode('split')" id="viewModeSplitBtn" class="view-mode-btn" title="Split: editor + reading"><i class="fa-solid fa-columns"></i></button>
+            <button onclick="setViewMode('reading')" id="viewModeReadingBtn" class="view-mode-btn" title="Reading view (Ctrl/Cmd+E)"><i class="fa-solid fa-book-open"></i></button>
+          </div>
+          <div class="flex gap-2 text-gray-400 text-sm items-center">
+            <div class="w-px bg-gray-600 h-4"></div>
+            <button onclick="saveCurrentDoc()" class="hover:text-blue-400 transition" title="Save (Ctrl/Cmd+S)"><i
+                class="fa-solid fa-save"></i></button>
+            <button onclick="deleteCurrentDoc()" class="hover:text-red-400 transition" title="Delete"><i
+                class="fa-solid fa-trash"></i></button>
+            <button onclick="toggleRightPanel()" id="rightPanelBtn" class="hover:text-blue-400 transition ml-1" title="Toggle right panel: links, outline, local graph"><i
+                class="fa-solid fa-table-columns fa-flip-horizontal"></i></button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Editor & Reading view -->
+      <div id="splitViewContainer" class="flex-1 flex overflow-hidden w-full">
+        <!-- Live Preview editor (CodeMirror) -->
+        <div id="editorPane" class="flex flex-col flex-shrink-0 min-w-[200px] overflow-hidden" style="width: 100%;">
+          <div id="editorHost" class="flex-1 overflow-hidden"></div>
+        </div>
+
+        <!-- Resizer -->
+        <div id="resizer" class="w-1 bg-gray-700 hover:bg-blue-500 hover:w-1.5 cursor-col-resize transition-colors duration-150 flex-shrink-0 z-10" title="Drag to resize" style="display:none;"></div>
+
+        <!-- Reading view -->
+        <div id="previewPane" class="flex-1 bg-gray-900 overflow-y-auto min-w-[200px]" style="display:none;">
+          <div id="previewOutput" class="prose max-w-[780px] mx-auto px-8 py-6">
+            <!-- Rendered Output -->
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- Graph View -->
+    <main id="graphView" class="flex-1 relative min-w-0 bg-gray-900" style="display:none;">
+      <div id="graphCanvasHost" class="absolute inset-0"></div>
+      <div class="absolute top-3 left-3 w-60 bg-gray-800 bg-opacity-95 border border-gray-700 rounded-lg shadow-xl p-3 text-xs space-y-3">
+        <div class="flex items-center justify-between">
+          <span class="font-bold text-gray-300 uppercase tracking-wide text-[11px]">Graph</span>
+          <span id="graphStats" class="text-gray-500"></span>
+        </div>
+        <input type="search" id="graphFilter" placeholder="Filter: words, tag:x, type:y"
+          class="w-full bg-gray-900 border border-gray-600 text-gray-200 px-2 py-1 rounded focus:border-blue-500 focus:outline-none">
+        <div id="graphTypes" class="flex flex-wrap gap-1"><!-- Type toggles --></div>
+        <label class="flex items-center gap-2 text-gray-400"><input type="checkbox" id="graphShowMissing"> Missing pages</label>
+        <label class="flex items-center gap-2 text-gray-400"><input type="checkbox" id="graphShowOrphans" checked> Orphans</label>
+        <div class="flex gap-2">
+          <button onclick="graphView && graphView.fit()" class="flex-1 bg-gray-700 hover:bg-gray-600 rounded py-1 text-gray-200"><i class="fa-solid fa-expand mr-1"></i>Fit</button>
+          <button onclick="toggleGraphView(false)" class="flex-1 bg-gray-700 hover:bg-gray-600 rounded py-1 text-gray-200"><i class="fa-solid fa-xmark mr-1"></i>Close</button>
+        </div>
+        <p class="text-gray-500 leading-snug">Hover to see connections · click to open · drag to move · scroll to zoom</p>
+      </div>
+    </main>
+
+    <!-- Empty State -->
+    <main class="flex-1 flex flex-col items-center justify-center text-gray-500" id="emptyState">
+      <i class="fa-solid fa-folder-open text-6xl mb-4 text-gray-700"></i>
+      <p class="text-lg mb-2">Open a local folder to get started.</p>
+      <p class="text-sm text-gray-600 mb-6 max-w-md text-center">Then press <b>Init Wiki</b> to turn it into an LLM Wiki: immutable sources in <code>raw/</code>, atomic pages in <code>wiki/</code>, an <code>AGENTS.md</code> for any LLM and a <b>Way of working</b> page for people.</p>
+
+      <div id="recentFolderContainer" class="hidden flex flex-col items-center mt-4 border-t border-gray-700 pt-6">
+         <p class="text-sm mb-3">Recent Folder:</p>
+         <button onclick="loadRecentFolder()" id="recentFolderBtn"
+            class="bg-gray-800 hover:bg-gray-700 border border-gray-700 text-blue-400 px-6 py-2 rounded font-mono text-sm shadow-md transition flex items-center gap-2">
+            <i class="fa-solid fa-clock-rotate-left"></i> <span id="recentFolderName">my-folder</span>
+         </button>
+      </div>
+
+      <div id="shortcutsHint" class="hidden mt-6 text-xs text-gray-500 grid grid-cols-2 gap-x-6 gap-y-2">
+        <span><kbd class="kbd">⌘O</kbd> Open page</span>
+        <span><kbd class="kbd">⌘P</kbd> Commands</span>
+        <span><kbd class="kbd">⌘G</kbd> Graph view</span>
+        <span><kbd class="kbd">⌘E</kbd> Reading / editing</span>
+      </div>
+    </main>
+
+    <!-- Right Panel (Links / Outline / Local graph) -->
+    <aside id="rightPanel" class="w-80 bg-gray-800 border-l border-gray-700 flex-col flex-shrink-0 hidden">
+      <div class="flex border-b border-gray-700 text-gray-400 text-sm">
+        <button class="right-tab flex-1 py-2" data-tab="links" title="Backlinks, outgoing links, unlinked mentions"><i class="fa-solid fa-link"></i></button>
+        <button class="right-tab flex-1 py-2" data-tab="outline" title="Outline"><i class="fa-solid fa-list"></i></button>
+        <button class="right-tab flex-1 py-2" data-tab="graph" title="Local graph"><i class="fa-solid fa-diagram-project"></i></button>
+      </div>
+      <div id="rightTabLinks" class="right-tab-body flex-1 overflow-y-auto p-3 text-sm"></div>
+      <div id="rightTabOutline" class="right-tab-body flex-1 overflow-y-auto p-3 text-sm hidden"></div>
+      <div id="rightTabGraph" class="right-tab-body flex-1 flex flex-col hidden">
+        <div class="flex items-center justify-between px-3 py-2 text-xs text-gray-400 border-b border-gray-700">
+          <span>Local graph</span>
+          <label class="flex items-center gap-1">Depth
+            <select id="localGraphDepth" class="bg-gray-900 border border-gray-600 rounded px-1">
+              <option value="1">1</option>
+              <option value="2" selected>2</option>
+              <option value="3">3</option>
+            </select>
+          </label>
+        </div>
+        <div id="localGraphHost" class="flex-1 relative"></div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Hover preview card -->
+  <div id="hoverCard" class="hidden fixed z-[90] w-96 max-h-80 overflow-y-auto bg-gray-800 border border-gray-600 rounded-lg shadow-2xl p-4 text-sm"></div>
+
+  <!-- Picker: quick switcher / command palette -->
+  <div id="pickerModal" class="fixed inset-0 bg-black bg-opacity-60 hidden flex items-start justify-center pt-24 z-50">
+    <div class="bg-gray-800 rounded-lg shadow-2xl w-[36rem] border border-gray-700 overflow-hidden">
+      <input type="text" id="pickerInput"
+        class="w-full bg-gray-800 border-b border-gray-700 text-white px-4 py-3 focus:outline-none text-base" placeholder="">
+      <div id="pickerList" class="max-h-96 overflow-y-auto py-1"></div>
+      <div class="px-4 py-2 border-t border-gray-700 text-[11px] text-gray-500 flex gap-4">
+        <span><kbd class="kbd">↑↓</kbd> navigate</span><span><kbd class="kbd">↵</kbd> open</span><span><kbd class="kbd">esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: New Page -->
+  <div id="newFileModal" class="fixed inset-0 bg-black bg-opacity-70 hidden flex items-center justify-center z-50">
+    <div class="bg-gray-800 rounded-lg shadow-xl w-[28rem] border border-gray-700 p-6">
+      <h2 class="text-xl font-bold mb-4 text-white">New Page</h2>
+      <p class="text-xs text-gray-400 mb-4">Creating in: <span id="modalFolderName"
+          class="text-blue-400 font-mono"></span></p>
+
+      <div class="mb-4">
+        <label class="block text-gray-400 text-sm mb-2">Type</label>
+        <select id="newFileType"
+          class="w-full bg-gray-900 border border-gray-600 text-white p-2 rounded focus:border-blue-500 focus:outline-none text-sm">
+          <!-- Populated from WikiCore.TYPES -->
+        </select>
+        <p id="newFileTypeHint" class="text-xs text-gray-500 mt-1"></p>
+      </div>
+
+      <div class="mb-6">
+        <label class="block text-gray-400 text-sm mb-2">Title</label>
+        <input type="text" id="newFileName"
+          class="w-full bg-gray-900 border border-gray-600 text-white p-2 rounded focus:border-blue-500 focus:outline-none text-sm"
+          placeholder="Rate limiting">
+        <p class="text-xs text-gray-500 mt-1">File: <span id="newFilePreview" class="font-mono text-blue-300"></span></p>
+      </div>
+
+      <div class="flex justify-end gap-3">
+        <button onclick="closeModal()" class="text-gray-400 hover:text-white px-4 py-2 text-sm">Cancel</button>
+        <button onclick="createNewFile()"
+          class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded text-sm font-semibold">Create</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Lint -->
+  <div id="lintModal" class="fixed inset-0 bg-black bg-opacity-70 hidden flex items-center justify-center z-50">
+    <div class="bg-gray-800 rounded-lg shadow-xl w-[42rem] max-h-[80vh] border border-gray-700 p-6 flex flex-col">
+      <div class="flex items-center justify-between mb-4">
+        <h2 class="text-xl font-bold text-white"><i class="fa-solid fa-stethoscope text-blue-400 mr-2"></i>Wiki Health</h2>
+        <button onclick="closeLintModal()" class="text-gray-400 hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div id="lintList" class="flex-1 overflow-y-auto space-y-1 text-sm"></div>
+      <div class="flex justify-between items-center gap-3 mt-4 pt-4 border-t border-gray-700">
+        <span class="text-xs text-gray-500">Hand the report to your agent: it knows how to fix each issue from AGENTS.md.</span>
+        <button onclick="copyLintPrompt()"
+          class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded text-sm font-semibold flex items-center gap-2 flex-shrink-0">
+          <i class="fa-solid fa-copy"></i> Copy as prompt</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Notification Toast -->
+  <div id="toast"
+    class="fixed bottom-5 right-5 bg-gray-800 border-l-4 border-blue-500 text-white px-4 py-3 rounded shadow-lg transform translate-y-20 transition-transform duration-300 z-[100] flex items-center gap-3">
+    <i class="fa-solid fa-info-circle text-blue-400"></i>
+    <span id="toastMsg">Message</span>
+  </div>
+
+  <script src="wiki-core.js"></script>
+  <script src="editor.js"></script>
+  <script src="graph.js"></script>
+  <script src="app.js"></script>
+</body>
+
+</html>
