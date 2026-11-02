@@ -81,15 +81,15 @@ function scan(root) {
   const rawFiles = [];
   const walk = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+      if (W.isIgnoredDir(entry.name)) continue;
       const full = path.join(dir, entry.name);
       const rel = path.relative(root, full).split(path.sep).join('/');
       if (entry.isDirectory()) {
         if (rel === `${W.RAW_DIR}/assets`) continue;
         walk(full);
-      } else if (entry.name.toLowerCase().endsWith('.md')) {
+      } else if (W.isMarkdownPath(entry.name)) {
         docs.push({ path: rel, content: fs.readFileSync(full, 'utf8') });
-      } else if (W.isRawPath(rel)) {
+      } else if (W.isRawSourcePath(rel)) {
         rawFiles.push(rel);
       }
     }

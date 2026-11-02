@@ -117,11 +117,12 @@
           <span id="currentFileName" class="text-sm font-mono text-blue-300 truncate ml-1">No file selected</span>
           <span id="unsavedIndicator" class="text-yellow-500 text-xs hidden whitespace-nowrap"><i
               class="fa-solid fa-circle text-[8px]"></i> Unsaved</span>
+          <span id="readOnlyBadge" class="hidden text-[11px] text-gray-400 border border-gray-600 rounded px-1.5 whitespace-nowrap"><i class="fa-solid fa-lock text-[9px] mr-1"></i><span id="readOnlyReason">Read-only</span></span>
         </div>
         <div class="flex items-center gap-3">
           <div id="fileTokenCount"
             class="text-[11px] font-mono text-gray-500 border border-gray-700 px-2 py-0.5 rounded">0 tkn</div>
-          <div class="flex gap-1 text-gray-400 text-sm bg-gray-900 rounded p-1 shadow-inner border border-gray-700">
+          <div id="viewModeGroup" class="flex gap-1 text-gray-400 text-sm bg-gray-900 rounded p-1 shadow-inner border border-gray-700">
             <button onclick="setViewMode('live')" id="viewModeLiveBtn" class="view-mode-btn" title="Live preview (Ctrl/Cmd+E)"><i class="fa-solid fa-pen-nib"></i></button>
             <button onclick="setViewMode('split')" id="viewModeSplitBtn" class="view-mode-btn" title="Split: editor + reading"><i class="fa-solid fa-columns"></i></button>
             <button onclick="setViewMode('reading')" id="viewModeReadingBtn" class="view-mode-btn" title="Reading view (Ctrl/Cmd+E)"><i class="fa-solid fa-book-open"></i></button>
@@ -137,6 +138,9 @@
           </div>
         </div>
       </div>
+
+      <!-- Viewer for images, PDF, media and files without a text form -->
+      <div id="fileViewer" class="flex-1 overflow-auto bg-gray-900" style="display:none;"></div>
 
       <!-- Editor & Reading view -->
       <div id="splitViewContainer" class="flex-1 flex overflow-hidden w-full">

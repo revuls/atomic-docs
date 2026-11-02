@@ -14,7 +14,7 @@ El sistema implementa el patrón LLM Wiki (ver `README.md`).
 - `style.css`: Scrollbars, preview de Markdown, `.wikilink` / `.wikilink.broken`, resultados de búsqueda.
 
 ## Flujos Críticos
-- **Carga**: `openFolder()` / `loadRecentFolder()` → `useDirectory()` → `scanAndRenderDirectory()` lee todos los `.md` con la File System Access API → `refreshGraph()`.
+- **Carga**: `openFolder()` / `loadRecentFolder()` → `useDirectory()` → `scanAndRenderDirectory()` recorre la carpeta con la File System Access API y lee las páginas markdown → `refreshGraph()`. Un fichero ilegible se marca con un aviso y no detiene el escaneo.
 - **Autoguardado**: `debounceAutosave()` dispara `saveCurrentDoc(true)` tras 1.5s; después `refreshGraph()` y `scheduleIndexRebuild()` (regenera `index.md` + `.wiki/graph.json` si la carpeta ya tiene índice).
 - **Navegación**: `tryNavigate()` busca el id; si no existe y tiene prefijo conocido, abre el modal New Page prellenado. `selectFile()` mantiene `navHistory` (atrás/adelante).
 - **Editor**: `editor.setDoc()` al abrir; `onChange` → `handleEditorChange()` actualiza el documento en memoria y programa el autoguardado. `editor.refresh()` tras `refreshGraph()` para repintar enlaces rotos.
@@ -24,4 +24,7 @@ El sistema implementa el patrón LLM Wiki (ver `README.md`).
 ## Consideraciones de Diseño
 - "Local-first". No hay backend; los ficheros markdown en disco son la fuente de verdad.
 - Toda la lógica de dominio va en `wiki-core.js` para que la app y la CLI den resultados idénticos.
-- Carpetas ocultas (`.wiki`, `.git`, `.obsidian`) y `raw/assets/` no se muestran en el árbol.
+- El árbol muestra todo lo que hay en la carpeta salvo basura del sistema (`.DS_Store`, `Thumbs.db`, `desktop.ini`). `fileIndex` guarda todos los ficheros; `documents` solo las páginas.
+- Solo son páginas (grafo, índice, búsqueda, lint) los markdown que cumplen `WikiCore.isIndexedPath`: fuera quedan carpetas ocultas, `node_modules`, `venv`, `__pycache__` y `raw/assets/`. La CLI aplica la misma regla.
+- Los demás ficheros se leen al abrirlos (`loadFile`): markdown y texto en el editor (modo plano para código), imágenes/PDF/audio/vídeo en `#fileViewer`, y una ficha para binarios.
+- Solo lectura: lo que no es UTF-8 (para no reescribirlo en otra codificación) y `.git`, `.venv`, `node_modules`, `venv`, `__pycache__`, que además se cargan al desplegarlos. Al guardar se conservan los finales de línea CRLF.

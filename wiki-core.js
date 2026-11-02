@@ -24,6 +24,9 @@
   // Files that describe the wiki rather than being part of it.
   const META_IDS = new Set(['index', 'log', 'agents', 'claude', 'readme']);
 
+  const MARKDOWN_RE = /\.(md|markdown)$/i;
+  const IGNORED_DIRS = new Set(['node_modules', 'venv', '__pycache__']);
+
   const WIKI_DIR = 'wiki';
   const RAW_DIR = 'raw';
   const BIN_DIR = '.wiki/bin';
@@ -43,11 +46,37 @@
 
   function idFromPath(path) {
     const base = path.split('/').pop();
-    return base.replace(/\.md$/i, '').toLowerCase();
+    return base.replace(MARKDOWN_RE, '').toLowerCase();
   }
 
   function isRawPath(path) {
     return path.split('/')[0] === RAW_DIR;
+  }
+
+  function isMarkdownPath(path) {
+    return MARKDOWN_RE.test(path);
+  }
+
+  // Folders that are never part of the wiki: hidden ones and dependency caches.
+  function isIgnoredDir(name) {
+    return name.startsWith('.') || IGNORED_DIRS.has(name);
+  }
+
+  function isOutsideWiki(path) {
+    const parts = path.split('/');
+    return parts.slice(0, -1).some(isIgnoredDir) ||
+      parts[parts.length - 1].startsWith('.') ||
+      path.startsWith(`${RAW_DIR}/assets/`);
+  }
+
+  // Markdown files that become pages in the graph, index and search.
+  function isIndexedPath(path) {
+    return isMarkdownPath(path) && !isOutsideWiki(path);
+  }
+
+  // Non-markdown originals tracked by lint as "not ingested".
+  function isRawSourcePath(path) {
+    return isRawPath(path) && !isMarkdownPath(path) && !isOutsideWiki(path);
   }
 
   function typeFromId(id) {
@@ -122,7 +151,7 @@
     const [left, alias] = inner.split('|');
     const [target, heading] = left.split('#');
     return {
-      target: target.trim().replace(/\.md$/i, '').toLowerCase(),
+      target: target.trim().replace(MARKDOWN_RE, '').toLowerCase(),
       heading: heading ? heading.trim() : null,
       alias: alias ? alias.trim() : null,
     };
@@ -1000,6 +1029,7 @@ Operations: \`ingest\`, \`query\`, \`lint\`, \`refactor\` (merge, split, rename)
   return {
     TYPES, META_IDS, WIKI_DIR, RAW_DIR, BIN_DIR, GRAPH_PATH,
     today, slugify, idFromPath, isRawPath, typeFromId, estimateTokens,
+    isMarkdownPath, isIgnoredDir, isIndexedPath, isRawSourcePath,
     parseFrontmatter, extractLinks, parseLink,
     buildGraph, graphToJSON, summaryOf, groupByType,
     tokenize, buildSearchIndex, search, contextPack,

@@ -104,6 +104,11 @@
     '.cm-searchMatch': { backgroundColor: 'rgba(250, 204, 21, 0.25)' },
   }, { dark: true });
 
+  const plainTheme = EditorView.theme({
+    '.cm-scroller': { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: '13px' },
+    '.cm-lineNumbers .cm-gutterElement': { lineHeight: '22.1px' }, // 13px × 1.7
+  });
+
   // --- 3. EDITOR ---
 
   function create(parent, opts) {
@@ -335,6 +340,7 @@
         const box = t.closest('.cm-task-checkbox');
         if (box) {
           e.preventDefault();
+          if (view.state.readOnly) return true;
           const pos = view.posAtDOM(box);
           const done = /x/i.test(view.state.sliceDoc(pos + 1, pos + 2));
           view.dispatch({ changes: { from: pos + 1, to: pos + 2, insert: done ? ' ' : 'x' } });
@@ -375,21 +381,26 @@
     let showLineNumbers = opts.lineNumbers !== false;
     const gutterExtension = () => showLineNumbers ? [lineNumbers(), highlightActiveLineGutter()] : [];
 
-    const baseExtensions = [
+    const markdownExtensions = [
+      autocompletion({ override: [linkCompletions], icons: false }),
+      markdown({ base: markdownLanguage, extensions: [Frontmatter, WikiLink] }),
+      syntaxHighlighting(highlightStyle),
+      livePreview,
+      placeholder('Start writing… type [[ to link a page'),
+    ];
+    // Code and other text files: shown literally, a `#` here is not a heading.
+    const plainExtensions = [plainTheme];
+
+    const commonExtensions = [
       history(),
       drawSelection(),
       dropCursor(),
       indentOnInput(),
       closeBrackets(),
       highlightSelectionMatches(),
-      autocompletion({ override: [linkCompletions], icons: false }),
-      markdown({ base: markdownLanguage, extensions: [Frontmatter, WikiLink] }),
-      syntaxHighlighting(highlightStyle),
       EditorView.lineWrapping,
-      livePreview,
       theme,
       events,
-      placeholder('Start writing… type [[ to link a page'),
       keymap.of([...closeBracketsKeymap, ...completionKeymap, ...searchKeymap, ...historyKeymap, indentWithTab, ...defaultKeymap]),
       EditorView.updateListener.of(update => {
         if (update.docChanged && !update.transactions.some(tr => tr.annotation(External))) {
@@ -397,7 +408,13 @@
         }
       }),
     ];
-    const extensions = () => [gutter.of(gutterExtension()), ...baseExtensions];
+    let docOptions = { plain: false, readOnly: false };
+    const extensions = () => [
+      gutter.of(gutterExtension()),
+      EditorState.readOnly.of(docOptions.readOnly),
+      ...(docOptions.plain ? plainExtensions : markdownExtensions),
+      ...commonExtensions,
+    ];
 
     const view = new EditorView({ parent, state: EditorState.create({ doc: '', extensions: extensions() }) });
     if (opts.onScroll) view.scrollDOM.addEventListener('scroll', opts.onScroll, { passive: true });
@@ -410,8 +427,9 @@
     return {
       view,
       // Load a new document: fresh history, cursor just below the frontmatter.
-      setDoc(text) {
-        const anchor = Math.min(frontmatterEnd(text), text.length);
+      setDoc(text, { plain = false, readOnly = false } = {}) {
+        docOptions = { plain, readOnly };
+        const anchor = plain ? 0 : Math.min(frontmatterEnd(text), text.length);
         view.setState(EditorState.create({ doc: text, extensions: extensions(), selection: { anchor } }));
         view.scrollDOM.scrollTop = 0;
       },

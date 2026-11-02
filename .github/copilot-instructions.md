@@ -12,8 +12,8 @@ Se basa en la filosofía "One Concept = One File". Ver `README.md` y `.agent/con
   - CLI en `wiki.mjs`.
   - Estilos en `style.css`; estructura en `index.html`.
 - **Estructura de Datos**:
-  - Los documentos son ficheros `.md` en disco (File System Access API). `localStorage` solo guarda preferencias de UI (modo de vista, panel derecho, filtros del grafo).
-  - En memoria: `{ id, name, path, handle, content }`.
+  - Las páginas son ficheros markdown (`.md`, `.markdown`) en disco (File System Access API); el resto de ficheros se muestra y se abre, pero no forma parte del grafo. `localStorage` solo guarda preferencias de UI (modo de vista, panel derecho, filtros del grafo).
+  - En memoria: `fileIndex` (todos los ficheros por ruta) y `documents` (solo páginas): `{ id, name, path, handle, content, indexed, kind }`.
 - **Previsiones de IA**:
   - Cada página empieza con frontmatter YAML: `id`, `type`, `title`, `summary`, `tags`, `sources` (o `raw` en `src-`), `updated`.
   - Los enlaces usan doble corchete `[[slug]]`, `[[slug|alias]]` o `[[slug#Heading]]`.

@@ -1,8 +1,11 @@
 // --- 1. CONFIGURATION & STATE ---
 let directoryHandle = null;
-let currentFileHandle = null;
 let currentFilePath = null;
-let documents = []; // Array of { id, name, path, handle, content }
+let currentDoc = null; // Entry open in the main area
+let documents = []; // Markdown pages in the graph: { id, name, path, handle, content, indexed: true }
+let fileIndex = new Map(); // Every file in the tree, by path (pages and everything else)
+let openToken = 0; // Discards a slow file load when another file was opened meanwhile
+let viewerUrl = null; // Object URL of the file in the viewer
 let rawFiles = []; // Non-markdown files under raw/ (PDFs, images...), for ingest tracking
 let graph = null; // WikiCore graph: pages, links, backlinks
 let searchIndex = null;
@@ -54,9 +57,49 @@ function typeOf(fileName) {
   return WikiCore.typeFromId(id) || 'default';
 }
 
+const FILE_KINDS = {
+  image: /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i,
+  pdf: /\.pdf$/i,
+  video: /\.(mp4|webm|mov|m4v|ogv)$/i,
+  audio: /\.(mp3|wav|ogg|m4a|flac|aac)$/i,
+};
+const MAX_TEXT_BYTES = 20 * 1024 * 1024;
+const MAX_HIGHLIGHT_CHARS = 200 * 1024;
+const OS_JUNK = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini']);
+// Generated or dependency folders: listed, but loaded on demand and never edited.
+const HEAVY_DIRS = new Set(['.git', '.venv', 'node_modules', 'venv', '__pycache__']);
+
+function kindByName(name) {
+  return Object.keys(FILE_KINDS).find(kind => FILE_KINDS[kind].test(name)) || null;
+}
+
 function getFileDecorations(fileName) {
+  if (!WikiCore.isMarkdownPath(fileName)) {
+    const kind = kindByName(fileName);
+    const icon = { image: 'fa-file-image', pdf: 'fa-file-pdf', video: 'fa-file-video', audio: 'fa-file-audio' }[kind];
+    return { icon: icon || 'fa-file-code', color: colors.default };
+  }
   const type = typeOf(fileName);
   return { icon: icons[type], color: colors[type] };
+}
+
+function isProtectedPath(path) {
+  return path.split('/').slice(0, -1).some(part => HEAVY_DIRS.has(part));
+}
+
+function isHiddenPath(path) {
+  return path.split('/').some(part => part.startsWith('.') || HEAVY_DIRS.has(part));
+}
+
+function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+// Id of the open file when it is a page of the graph (other files have no links).
+function currentPageId() {
+  return currentDoc && currentDoc.indexed ? WikiCore.idFromPath(currentDoc.path) : null;
 }
 
 const estimateTokens = WikiCore.estimateTokens;
@@ -182,8 +225,9 @@ async function useDirectory(handle) {
 
   // Clear previous state
   documents = [];
+  fileIndex = new Map();
   openFolders = new Set([WikiCore.WIKI_DIR]);
-  currentFileHandle = null;
+  currentDoc = null;
   currentFilePath = null;
   navHistory = [];
   navIndex = -1;
@@ -238,86 +282,127 @@ async function scanAndRenderDirectory() {
   const listContainer = document.getElementById('fileList');
   if (!documents.length) listContainer.innerHTML = '<div class="text-xs text-gray-500 p-4">Scanning...</div>';
 
-  const scanned = [];
-  rawFiles = [];
+  const scan = { pages: [], files: new Map(), unreadable: [], rawFiles: [] };
   hasWikiDir = false;
 
-  const treeHTML = await buildTree(directoryHandle, '');
-  documents = scanned;
+  const treeHTML = await buildTree(directoryHandle, '', scan);
+  documents = scan.pages;
+  rawFiles = scan.rawFiles;
+
+  // The open file keeps what was loaded for it; a rescan only lists the folder again.
+  const reopened = currentDoc && scan.files.get(currentDoc.path);
+  if (reopened) {
+    if (!reopened.indexed) {
+      const { kind, content, readOnly, readOnlyReason, eol, file, size, note } = currentDoc;
+      Object.assign(reopened, { kind, content, readOnly, readOnlyReason, eol, file, size, note });
+    }
+    currentDoc = reopened;
+  }
+  fileIndex = scan.files;
 
   listContainer.innerHTML = treeHTML;
   refreshGraph();
 
-  async function buildTree(dirHandle, pathContext) {
-    let html = '';
-    const entries = [];
+  if (scan.unreadable.length) {
+    console.warn('Could not read:', scan.unreadable);
+    showToast(`${scan.unreadable.length} item(s) could not be read (marked with a warning).`);
+  }
+}
+
+// Lists every entry of a folder. A failure on one entry never stops the scan.
+async function buildTree(dirHandle, pathContext, scan) {
+  let html = '';
+  const entries = [];
+  try {
     for await (const entry of dirHandle.values()) {
-        entries.push(entry);
+      if (!OS_JUNK.has(entry.name)) entries.push(entry);
     }
+  } catch (e) {
+    scan.unreadable.push(pathContext || dirHandle.name);
+    html += unreadableItem('Some items in this folder could not be listed');
+  }
 
-    // Sort directories first, then files alphabetically
-    entries.sort((a, b) => {
-        if (a.kind === b.kind) return a.name.localeCompare(b.name);
-        return a.kind === 'directory' ? -1 : 1;
-    });
+  // Sort directories first, then files alphabetically
+  entries.sort((a, b) => {
+      if (a.kind === b.kind) return a.name.localeCompare(b.name);
+      return a.kind === 'directory' ? -1 : 1;
+  });
 
-    for (const entry of entries) {
-      // Ignore hidden files/folders (e.g. .git, .obsidian, .wiki)
-      if (entry.name.startsWith('.')) continue;
+  for (const entry of entries) {
+    const fullPath = pathContext ? `${pathContext}/${entry.name}` : entry.name;
+    const dim = isHiddenPath(fullPath) ? 'opacity-60' : '';
 
-      const fullPath = pathContext ? `${pathContext}/${entry.name}` : entry.name;
-
-      if (entry.kind === 'directory') {
-        if (fullPath === WikiCore.WIKI_DIR) hasWikiDir = true;
-        if (fullPath === `${WikiCore.RAW_DIR}/assets`) continue;
-        const childrenHtml = await buildTree(entry, fullPath);
-        const isOpen = openFolders.has(fullPath);
-        html += `
-          <div>
-            <div class="tree-item" data-folder="${escapeHtml(fullPath)}">
-              <i class="fa-solid fa-chevron-right text-[10px] transition-transform duration-200" style="transform: rotate(${isOpen ? 90 : 0}deg)"></i>
-              <i class="fa-solid fa-folder tree-folder ml-1"></i>
-              <span class="truncate ml-1">${escapeHtml(entry.name)}</span>
-            </div>
-            <div class="tree-children ${isOpen ? '' : 'hidden'}">
-              ${childrenHtml}
-            </div>
-          </div>
-        `;
-      } else if (entry.name.endsWith('.md')) {
-        // Read file to get content and index it for links and search
-        const file = await entry.getFile();
-        const content = await file.text();
-
-        const docId = entry.name.replace(/\.md$/, ''); // Without extension for linking
-
-        scanned.push({
-            id: docId,
-            name: entry.name,
-            path: fullPath,
-            handle: entry,
-            content: content
-        });
-
-        const dec = getFileDecorations(entry.name);
-
-        html += `
-          <div class="tree-item ${currentFilePath === fullPath ? 'selected' : ''}" data-path="${escapeHtml(fullPath)}">
-            <i class="fa-solid ${dec.icon} ${dec.color} ml-3"></i>
-            <span class="truncate ml-1">${escapeHtml(docId)}</span>
-          </div>
-        `;
-      } else if (WikiCore.isRawPath(fullPath)) {
-        rawFiles.push(fullPath);
-        html += `
-          <div class="tree-item opacity-60 cursor-default" title="Raw source (read-only for the LLM)">
-            <i class="fa-solid fa-file-pdf text-gray-500 ml-3"></i>
+    if (entry.kind === 'directory') {
+      if (fullPath === WikiCore.WIKI_DIR) hasWikiDir = true;
+      const isOpen = openFolders.has(fullPath);
+      const lazy = HEAVY_DIRS.has(entry.name) && !isOpen;
+      const childrenHtml = lazy ? '' : await buildTree(entry, fullPath, scan);
+      html += `
+        <div>
+          <div class="tree-item ${dim}" data-folder="${escapeHtml(fullPath)}" ${lazy ? 'data-lazy="1"' : ''}>
+            <i class="fa-solid fa-chevron-right text-[10px] transition-transform duration-200" style="transform: rotate(${isOpen ? 90 : 0}deg)"></i>
+            <i class="fa-solid fa-folder tree-folder ml-1"></i>
             <span class="truncate ml-1">${escapeHtml(entry.name)}</span>
           </div>
-        `;
-      }
+          <div class="tree-children ${isOpen ? '' : 'hidden'}">
+            ${childrenHtml}
+          </div>
+        </div>
+      `;
+      continue;
     }
-    return html;
+
+    const doc = { id: entry.name.replace(/\.(md|markdown)$/i, ''), name: entry.name, path: fullPath, handle: entry, content: null, indexed: false };
+
+    // Pages are read up front for links and search; other files when opened.
+    if (WikiCore.isIndexedPath(fullPath)) {
+      try {
+        doc.content = await (await entry.getFile()).text();
+        Object.assign(doc, { indexed: true, kind: 'markdown', readOnly: false, eol: doc.content.includes('\r\n') ? '\r\n' : '\n' });
+        scan.pages.push(doc);
+      } catch (e) {
+        scan.unreadable.push(fullPath);
+        html += unreadableItem(entry.name);
+        continue;
+      }
+    } else if (WikiCore.isRawSourcePath(fullPath)) {
+      scan.rawFiles.push(fullPath);
+    }
+    scan.files.set(fullPath, doc);
+
+    const dec = getFileDecorations(entry.name);
+    html += `
+      <div class="tree-item ${dim} ${currentFilePath === fullPath ? 'selected' : ''}" data-path="${escapeHtml(fullPath)}" title="${escapeHtml(fullPath)}">
+        <i class="fa-solid ${dec.icon} ${dec.color} ml-3"></i>
+        <span class="truncate ml-1">${escapeHtml(doc.indexed ? doc.id : entry.name)}</span>
+      </div>
+    `;
+  }
+  return html;
+}
+
+function unreadableItem(label) {
+  return `
+    <div class="tree-item opacity-60 cursor-default" title="Could not be read">
+      <i class="fa-solid fa-triangle-exclamation text-yellow-500 ml-3"></i>
+      <span class="truncate ml-1">${escapeHtml(label)}</span>
+    </div>
+  `;
+}
+
+// Heavy folders are only read when someone opens them.
+async function loadLazyFolder(element) {
+  delete element.dataset.lazy;
+  const childrenBlock = element.nextElementSibling;
+  childrenBlock.innerHTML = '<div class="text-xs text-gray-500 p-2">Loading...</div>';
+  try {
+    let dir = directoryHandle;
+    for (const part of element.dataset.folder.split('/')) dir = await dir.getDirectoryHandle(part);
+    const scan = { pages: [], files: fileIndex, unreadable: [], rawFiles: [] };
+    childrenBlock.innerHTML = await buildTree(dir, element.dataset.folder, scan);
+  } catch (e) {
+    console.error(e);
+    childrenBlock.innerHTML = unreadableItem('Could not read this folder');
   }
 }
 
@@ -359,6 +444,7 @@ function toggleFolder(element) {
         childrenBlock.classList.remove('hidden');
         chevron.style.transform = 'rotate(90deg)';
         openFolders.add(path);
+        if (element.dataset.lazy) return loadLazyFolder(element);
     } else {
         childrenBlock.classList.add('hidden');
         chevron.style.transform = 'rotate(0deg)';
@@ -420,8 +506,7 @@ function handleEditorChange(text) {
   document.getElementById('fileTokenCount').innerText = `${estimateTokens(text)} tkn`;
 
   // Keep the in-memory copy current so links and search see unsaved changes
-  const doc = documents.find(d => d.path === currentFilePath);
-  if (doc) doc.content = text;
+  if (currentDoc) currentDoc.content = text;
 
   if (viewMode !== 'live') {
     clearTimeout(previewTimeout);
@@ -430,9 +515,61 @@ function handleEditorChange(text) {
   debounceAutosave();
 }
 
+// Reads a file that is not a page and decides how to show it.
+async function loadFile(doc) {
+  doc.note = '';
+  try {
+    const file = await doc.handle.getFile();
+    doc.size = file.size;
+    doc.file = file;
+    const media = kindByName(doc.name);
+    if (media) { doc.kind = media; return; }
+    if (file.size > MAX_TEXT_BYTES) {
+      doc.kind = 'binary';
+      doc.note = 'Too large to open as text.';
+      return;
+    }
+    const decoded = decodeText(await file.arrayBuffer());
+    if (!decoded) {
+      doc.kind = 'binary';
+      doc.note = 'Binary file: no preview available.';
+      return;
+    }
+    doc.kind = WikiCore.isMarkdownPath(doc.name) ? 'markdown' : 'text';
+    doc.content = decoded.text;
+    doc.eol = decoded.text.includes('\r\n') ? '\r\n' : '\n';
+    const reason = isProtectedPath(doc.path) ? 'Generated folder' : decoded.readOnlyReason;
+    doc.readOnly = !!reason;
+    doc.readOnlyReason = reason || '';
+  } catch (e) {
+    console.error(e);
+    doc.kind = 'binary';
+    doc.note = 'This file could not be read.';
+  }
+}
+
+// Text in any encoding we can display. Saving only UTF-8 back: others open read-only
+// so an edit can never rewrite the file in a different encoding.
+function decodeText(buffer) {
+  const bytes = new Uint8Array(buffer);
+  if (bytes[0] === 0xFF && bytes[1] === 0xFE) return { text: new TextDecoder('utf-16le').decode(bytes), readOnlyReason: 'UTF-16' };
+  if (bytes[0] === 0xFE && bytes[1] === 0xFF) return { text: new TextDecoder('utf-16be').decode(bytes), readOnlyReason: 'UTF-16' };
+  if (bytes.subarray(0, 8192).includes(0)) return null;
+  try {
+    return { text: new TextDecoder('utf-8', { fatal: true }).decode(bytes) };
+  } catch {
+    return { text: new TextDecoder('windows-1252').decode(bytes), readOnlyReason: 'Not UTF-8' };
+  }
+}
+
+function isEditable(doc) {
+  return !!doc && (doc.kind === 'markdown' || doc.kind === 'text');
+}
+
 async function selectFile(fullPath, { fromHistory = false } = {}) {
-    const doc = documents.find(d => d.path === fullPath);
+    const doc = fileIndex.get(fullPath);
     if (!doc) return;
+    const token = ++openToken;
 
     // Flush pending edits of the page we are leaving
     if (autosaveTimeout && currentFilePath && currentFilePath !== fullPath) {
@@ -441,13 +578,16 @@ async function selectFile(fullPath, { fromHistory = false } = {}) {
       await saveCurrentDoc(true);
     }
 
+    if (!doc.indexed) await loadFile(doc);
+    if (token !== openToken) return;
+
     if (!fromHistory && navHistory[navIndex] !== fullPath) {
       navHistory = navHistory.slice(0, navIndex + 1);
       navHistory.push(fullPath);
       navIndex = navHistory.length - 1;
     }
 
-    currentFileHandle = doc.handle;
+    currentDoc = doc;
     currentFilePath = doc.path;
 
     // Update UI highlights, expanding the folders that contain the file
@@ -465,13 +605,50 @@ async function selectFile(fullPath, { fromHistory = false } = {}) {
     showMain('editor');
     document.getElementById('currentFileName').innerText = fullPath;
     document.getElementById('currentFileName').title = fullPath;
-    document.getElementById('fileTokenCount').innerText = `${estimateTokens(doc.content)} tkn`;
     updateHistoryButtons();
 
-    editor.setDoc(doc.content);
-    renderPreview(doc.content);
+    const editable = isEditable(doc);
+    document.getElementById('splitViewContainer').style.display = editable ? 'flex' : 'none';
+    document.getElementById('fileViewer').style.display = editable ? 'none' : 'block';
+    document.getElementById('viewModeGroup').style.display = editable ? 'flex' : 'none';
+    document.getElementById('readOnlyBadge').classList.toggle('hidden', !doc.readOnly);
+    document.getElementById('readOnlyReason').innerText = doc.readOnly ? `Read-only: ${doc.readOnlyReason}` : '';
+    document.getElementById('fileTokenCount').innerText = editable ? `${estimateTokens(doc.content)} tkn` : formatBytes(doc.size || 0);
+
+    renderViewer(editable ? null : doc);
+    editor.setDoc(editable ? doc.content : '', { plain: doc.kind === 'text', readOnly: !!doc.readOnly });
+    if (editable) renderPreview(doc.content);
     renderRightPanel();
     if (viewMode === 'reading') document.getElementById('previewPane').scrollTop = 0;
+}
+
+// Images, PDF and media come from an object URL; nothing here runs the file's own
+// scripts (an SVG in <img> is inert, and HTML files open as text).
+function renderViewer(doc) {
+  const viewer = document.getElementById('fileViewer');
+  if (viewerUrl) URL.revokeObjectURL(viewerUrl);
+  viewerUrl = null;
+  viewer.innerHTML = '';
+  if (!doc) return;
+
+  if (doc.file && FILE_KINDS[doc.kind]) viewerUrl = URL.createObjectURL(doc.file);
+  if (doc.kind === 'image') {
+    viewer.innerHTML = `<div class="viewer-center"><img src="${viewerUrl}" alt="${escapeHtml(doc.name)}"></div>`;
+  } else if (doc.kind === 'pdf') {
+    viewer.innerHTML = `<iframe class="viewer-frame" src="${viewerUrl}" title="${escapeHtml(doc.name)}"></iframe>`;
+  } else if (doc.kind === 'video') {
+    viewer.innerHTML = `<div class="viewer-center"><video src="${viewerUrl}" controls></video></div>`;
+  } else if (doc.kind === 'audio') {
+    viewer.innerHTML = `<div class="viewer-center"><audio src="${viewerUrl}" controls></audio></div>`;
+  } else {
+    viewer.innerHTML = `
+      <div class="viewer-center"><div class="viewer-info">
+        <i class="fa-solid fa-file text-5xl text-gray-700 mb-4"></i>
+        <div class="text-gray-200 font-mono text-sm break-all">${escapeHtml(doc.name)}</div>
+        <div class="text-xs mt-1">${formatBytes(doc.size || 0)}${doc.file && doc.file.type ? ` · ${escapeHtml(doc.file.type)}` : ''}</div>
+        <div class="text-sm mt-3">${escapeHtml(doc.note || 'No preview available.')}</div>
+      </div></div>`;
+  }
 }
 
 function navigateHistory(step) {
@@ -513,18 +690,21 @@ function debounceAutosave() {
 }
 
 async function saveCurrentDoc(isAutosave = false) {
-    if (!currentFileHandle) return;
+    if (!isEditable(currentDoc)) return;
+    if (currentDoc.readOnly) return showToast(`This file is read-only (${currentDoc.readOnlyReason}).`);
 
-    const doc = documents.find(d => d.path === currentFilePath);
-    const content = doc ? doc.content : editor.getDoc();
+    const doc = currentDoc;
 
     try {
-        const writable = await currentFileHandle.createWritable();
-        await writable.write(content);
+        // The editor works with \n internally; keep the file's own line endings on disk
+        const writable = await doc.handle.createWritable();
+        await writable.write(doc.eol === '\r\n' ? doc.content.replace(/\r?\n/g, '\r\n') : doc.content);
         await writable.close();
 
-        refreshGraph();
-        scheduleIndexRebuild();
+        if (doc.indexed) {
+          refreshGraph();
+          scheduleIndexRebuild();
+        }
 
         const unsavedIndicator = document.getElementById('unsavedIndicator');
         if (isAutosave) {
@@ -551,7 +731,8 @@ async function saveCurrentDoc(isAutosave = false) {
 
 async function deleteCurrentDoc() {
   if (!currentFilePath) return;
-  const backlinks = graph?.pages[WikiCore.idFromPath(currentFilePath)]?.backlinks || [];
+  if (isProtectedPath(currentFilePath)) return showToast('Files in generated folders cannot be deleted from here.');
+  const backlinks = graph?.pages[currentPageId()]?.backlinks || [];
   const warning = backlinks.length ? `\n\n${backlinks.length} page(s) link here and will have broken links.` : '';
   if (!confirm(`Delete ${currentFilePath} from disk?${warning}`)) return;
 
@@ -563,7 +744,7 @@ async function deleteCurrentDoc() {
     showToast(`Deleted ${currentFilePath}`);
     navHistory = navHistory.filter(p => p !== currentFilePath);
     navIndex = navHistory.length - 1;
-    currentFileHandle = null;
+    currentDoc = null;
     currentFilePath = null;
     showMain('empty');
     await scanAndRenderDirectory();
@@ -632,9 +813,22 @@ function renderMarkdown(markdown) {
   return html;
 }
 
+// Reading view of code and other text files. A single anchor is enough for scroll
+// sync: lines have the same height, so the position is proportional.
+function renderPlainText(text, name) {
+  const ext = name.includes('.') ? name.split('.').pop().toLowerCase() : '';
+  const language = text.length <= MAX_HIGHLIGHT_CHARS && hljs.getLanguage(ext) ? ext : null;
+  const code = language ? hljs.highlight(text, { language }).value : escapeHtml(text);
+  return `<div class="md-block" data-line="1"><pre><code class="hljs">${code}</code></pre></div>`;
+}
+
 function renderPreview(markdown) {
   if (viewMode === 'live') return;
   const output = document.getElementById('previewOutput');
+  if (currentDoc && currentDoc.kind === 'text') {
+    output.innerHTML = renderPlainText(markdown, currentDoc.name);
+    return;
+  }
   output.innerHTML = renderMarkdown(markdown);
   output.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el));
   output.querySelectorAll('input[type=checkbox]').forEach(el => { el.disabled = true; });
@@ -753,10 +947,9 @@ function pageListHtml(ids, cls = '') {
 
 function renderLinksTab() {
   const box = document.getElementById('rightTabLinks');
-  const id = WikiCore.idFromPath(currentFilePath);
-  const page = graph.pages[id];
+  const page = graph.pages[currentPageId()];
   if (!page) {
-    box.innerHTML = '<p class="text-xs text-gray-500">Meta file: not part of the link graph.</p>';
+    box.innerHTML = '<p class="text-xs text-gray-500">This file is not part of the link graph.</p>';
     return;
   }
   const mentions = unlinkedMentions(page);
@@ -834,7 +1027,7 @@ function unlinkedMentions(page) {
 }
 
 async function linkMention(otherId) {
-  const page = graph.pages[WikiCore.idFromPath(currentFilePath)];
+  const page = graph.pages[currentPageId()];
   const doc = findDoc(otherId);
   const hit = doc && findAnyMention(doc.content, page);
   if (!hit) return;
@@ -855,6 +1048,10 @@ async function linkMention(otherId) {
 
 function renderOutlineTab() {
   const box = document.getElementById('rightTabOutline');
+  if (!currentDoc || currentDoc.kind !== 'markdown') {
+    box.innerHTML = '<p class="text-xs text-gray-500">Outline is available for markdown files.</p>';
+    return;
+  }
   const text = editor.getDoc();
   const headings = [];
   let inFence = false;
@@ -882,7 +1079,7 @@ document.getElementById('rightTabOutline').addEventListener('click', (e) => {
 });
 
 function copyPageContext() {
-  const page = graph.pages[WikiCore.idFromPath(currentFilePath)];
+  const page = graph.pages[currentPageId()];
   if (!page) return;
   const neighbours = [...new Set([...page.links, ...page.backlinks])];
   const text = [
@@ -1126,8 +1323,7 @@ function updateGraphView() {
     showOrphans: document.getElementById('graphShowOrphans').checked,
     types: hiddenTypes,
   });
-  const focus = currentFilePath ? WikiCore.idFromPath(currentFilePath) : null;
-  graphView.setData(data, focus);
+  graphView.setData(data, currentPageId());
   document.getElementById('graphStats').innerText = `${data.nodes.length} nodes · ${data.links.length} links`;
 }
 
@@ -1161,7 +1357,7 @@ function renderLocalGraph() {
       onOpen: (id, node) => node.missing ? tryNavigate(id) : openPage(id),
     });
   }
-  const focus = WikiCore.idFromPath(currentFilePath);
+  const focus = currentPageId();
   if (!graph.pages[focus]) { localGraph.setData({ nodes: [], links: [] }); return; }
   const depth = Number(document.getElementById('localGraphDepth').value);
   localGraph.setData(buildGraphData({ focus, depth }), focus);
@@ -1236,15 +1432,15 @@ function openQuickSwitcher() {
       if (!q) {
         const recent = [...navHistory].reverse().filter((p, i, a) => a.indexOf(p) === i);
         const rest = documents.filter(d => !recent.includes(d.path)).sort((a, b) => a.id.localeCompare(b.id));
-        docs = [...recent.map(p => documents.find(d => d.path === p)).filter(Boolean), ...rest];
+        docs = [...recent.map(p => fileIndex.get(p)).filter(Boolean), ...rest];
       } else {
         const direct = completeLinks(query).map(c => findDoc(c.id));
-        const meta = documents.filter(d => !graph.pages[d.id.toLowerCase()] && d.path.toLowerCase().includes(q));
+        const meta = [...fileIndex.values()].filter(d => !(d.indexed && graph.pages[d.id.toLowerCase()]) && d.path.toLowerCase().includes(q));
         const ranked = WikiCore.search(searchIndex, query, { k: 15 }).map(r => findDoc(r.id));
         docs = [...new Set([...direct, ...meta, ...ranked].filter(Boolean))];
       }
       const items = docs.slice(0, 30).map(d => {
-        const page = graph.pages[d.id.toLowerCase()];
+        const page = d.indexed ? graph.pages[d.id.toLowerCase()] : null;
         const dec = getFileDecorations(d.name);
         return {
           label: page ? page.title : d.id,
@@ -1253,7 +1449,7 @@ function openQuickSwitcher() {
           run: () => selectFile(d.path),
         };
       });
-      const exact = docs.some(d => d.id.toLowerCase() === q || (graph.pages[d.id.toLowerCase()] || {}).title?.toLowerCase() === q);
+      const exact = docs.some(d => d.indexed && (d.id.toLowerCase() === q || (graph.pages[d.id.toLowerCase()] || {}).title?.toLowerCase() === q));
       if (q && !exact) {
         const type = WikiCore.typeFromId(q) || 'concept';
         const title = WikiCore.typeFromId(q) ? query.replace(/^[a-z]{3}-/i, '').replace(/-/g, ' ') : query;
@@ -1575,7 +1771,7 @@ window.addEventListener('DOMContentLoaded', async () => {
 
 function setViewMode(mode) {
   // Remember the line at the top of the visible pane to restore it after the switch
-  const keepLine = editor && currentFilePath
+  const keepLine = editor && isEditable(currentDoc)
     ? (viewMode === 'reading' ? previewTopLine() : editor.topLine())
     : null;
   viewMode = mode;
@@ -1638,7 +1834,7 @@ document.addEventListener('keydown', function (e) {
   else if (key === 'o' && !e.shiftKey) openQuickSwitcher();
   else if (key === 'p' && !e.shiftKey) { if (directoryHandle) openCommandPalette(); }
   else if (key === 'g' && !e.shiftKey) toggleGraphView();
-  else if (key === 'e' && !e.shiftKey) { if (currentFilePath) toggleReading(); }
+  else if (key === 'e' && !e.shiftKey) { if (isEditable(currentDoc)) toggleReading(); }
   else if (key === 'f' && e.shiftKey) searchFor(searchInput.value);
   else if (e.altKey && e.key === 'ArrowLeft') navigateHistory(-1);
   else if (e.altKey && e.key === 'ArrowRight') navigateHistory(1);

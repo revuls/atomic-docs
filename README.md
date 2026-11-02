@@ -89,6 +89,7 @@ El editor se comporta como Obsidian:
 | Función | Cómo |
 |---|---|
 | **Live Preview** | El markdown se ve renderizado; la sintaxis aparece solo donde está el cursor. Frontmatter como *Properties*, casillas `- [ ]` clicables |
+| **Todos los ficheros** | El árbol muestra todas las subcarpetas y ficheros, incluidos los ocultos. Texto y código se abren en el editor; imágenes, PDF, audio y vídeo en un visor. El grafo y la búsqueda siguen siendo solo de páginas markdown |
 | **Lectura / edición** | `⌘/Ctrl+E` (o los botones de la barra: Live · Split · Reading) |
 | **Scroll sincronizado** | En Split, editor y lectura muestran la misma línea al hacer scroll en cualquiera de los dos; al cambiar de modo se conserva la posición |
 | **Números de línea** | A la izquierda del editor; se ocultan/muestran con *Toggle line numbers* en la paleta |
