@@ -228,6 +228,7 @@ async function useDirectory(handle) {
   if (!await leaveCurrentDoc()) return;
   if (indexTimeout) await rebuildIndex(true); // Pending in the folder we are leaving
   directoryHandle = handle;
+  newConversation();
 
   document.getElementById('currentFolderName').innerText = directoryHandle.name;
   ['newFileBtn', 'searchInput', 'initWikiBtn', 'rebuildIndexBtn', 'lintBtn', 'graphBtn', 'quickSwitcherBtn'].forEach(id => {
@@ -610,6 +611,7 @@ function refreshGraph() {
   document.getElementById('initWikiBtn').classList.toggle('hidden', isWiki);
 
   renderInbox();
+  if (!askMessages.length) renderAsk();
 
   if (editor) editor.refresh();
   renderRightPanel();
@@ -875,7 +877,7 @@ function showMain(which) {
   document.getElementById('graphView').style.display = which === 'graph' ? 'block' : 'none';
   document.getElementById('emptyState').style.display = which === 'empty' ? 'flex' : 'none';
   document.getElementById('graphBtn').classList.toggle('active-btn', which === 'graph');
-  const rightOpen = prefs.get('rightPanel', true) && which === 'editor';
+  const rightOpen = prefs.get('rightPanel', true) && which === 'editor' && !isAskOpen();
   document.getElementById('rightPanel').classList.toggle('hidden', !rightOpen);
   document.getElementById('rightPanel').classList.toggle('flex', rightOpen);
 }
@@ -1168,10 +1170,10 @@ function loadImages(container, fromPath) {
   container.querySelectorAll('img[data-file]').forEach(img => showImage(img, img.dataset.file, img.alt, fromPath));
 }
 
-function sanitizeHtml(html) {
+function sanitizeHtml(html, { images = true } = {}) {
   return purify.sanitize(html, {
     USE_PROFILES: { html: true },
-    FORBID_TAGS: ['style', 'form', 'button', 'select', 'textarea', 'dialog'],
+    FORBID_TAGS: ['style', 'form', 'button', 'select', 'textarea', 'dialog', ...(images ? [] : ['img', 'picture', 'video', 'audio', 'source'])],
     FORBID_ATTR: ['style', 'popover', 'popovertarget'],
     SANITIZE_NAMED_PROPS: true,
   });
@@ -1913,6 +1915,7 @@ const commands = [
   { label: 'Open way of working', icon: 'fa-route', run: () => openPage('gde-way-of-working') },
   { label: 'Open log', icon: 'fa-clock-rotate-left', run: () => openPage('log') },
   { label: 'Rebuild index', icon: 'fa-rotate', run: () => rebuildIndex() },
+  { label: 'Ask the wiki', icon: 'fa-comments', run: () => (bridge ? toggleAsk(true) : showToast('Start the app with "node wiki.mjs serve" to ask questions.')) },
   { label: 'Sources to ingest', icon: 'fa-inbox', run: () => openInbox() },
   { label: 'Add source files to raw/…', icon: 'fa-file-import', run: () => document.getElementById('sourceInput').click() },
   { label: 'Lint wiki', icon: 'fa-stethoscope', run: () => openLintModal() },
@@ -2346,6 +2349,167 @@ window.addEventListener('drop', (e) => {
 }, true);
 
 
+// --- 11.6 ASK THE WIKI (GitHub Copilot CLI through serve.mjs) ---
+
+let bridge = null; // { folder, pages, copilot } when the app is served by `wiki.mjs serve`
+let askMessages = []; // { role: 'user' | 'answer' | 'error', text }
+let askSession = null; // Copilot conversation, for follow-up questions
+let askRun = null; // Question in progress: { controller, status, text }
+const askPanel = document.getElementById('askPanel');
+const askInput = document.getElementById('askInput');
+
+async function checkBridge() {
+  try {
+    const res = await fetch('/api/status');
+    bridge = res.ok ? await res.json() : null;
+  } catch {
+    bridge = null; // Plain static server: everything else works the same
+  }
+  document.getElementById('askBtn').classList.toggle('hidden', !bridge);
+  return bridge;
+}
+
+function isAskOpen() {
+  return !askPanel.classList.contains('hidden');
+}
+
+function toggleAsk(show = !isAskOpen()) {
+  askPanel.classList.toggle('hidden', !show);
+  document.getElementById('askBtn').classList.toggle('active-btn', show);
+  if (document.getElementById('editorContainer').style.display !== 'none') showMain('editor'); // Right panel makes room
+  if (!show) return;
+  renderAsk();
+  askInput.focus();
+}
+
+// The server answers about its own folder, and the browser hides the path of the one opened
+// here: compare their pages.
+function bridgeProblem() {
+  if (!bridge) return 'The server is not running. Start it again with "node wiki.mjs serve".';
+  if (!bridge.copilot) return 'Copilot CLI was not found. Install it with "npm install -g @github/copilot", run "copilot", type /login and restart the server.';
+  if (!directoryHandle || !graph) return `Open the folder "${bridge.folder}" first, to see the pages that answers cite.`;
+  const mine = new Set(Object.values(graph.pages).map(p => p.path));
+  const shared = bridge.pages.filter(p => mine.has(p)).length;
+  if (directoryHandle.name !== bridge.folder || shared < 0.8 * Math.max(mine.size, bridge.pages.length)) {
+    return `The server was started for "${bridge.folder}", but the folder open here is "${directoryHandle.name}" or has other pages. Open that folder, or start the server for this one.`;
+  }
+  return '';
+}
+
+// Answers come from a model that has read pages and sources written by others. Images are left
+// out because loading one from the web could send out what it has read.
+function answerHtml(text) {
+  return `<div class="prose ask-answer">${sanitizeHtml(renderWikiLinks(marked.parse(text)), { images: false })}</div>`;
+}
+
+function renderAsk() {
+  if (!isAskOpen()) return;
+  const box = document.getElementById('askMessages');
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  const parts = askMessages.map((m, i) => {
+    if (m.role === 'user') return `<div class="bg-gray-700 rounded-lg px-3 py-2 text-gray-100 whitespace-pre-wrap break-words">${escapeHtml(m.text)}</div>`;
+    if (m.role === 'error') return `<div class="text-yellow-400 text-xs whitespace-pre-wrap break-words"><i class="fa-solid fa-triangle-exclamation mr-1"></i>${escapeHtml(m.text)}</div>`;
+    return `<div>${answerHtml(m.text)}<button data-copy="${i}" class="text-xs text-blue-400 hover:text-blue-300"><i class="fa-solid fa-copy mr-1"></i>Copy</button></div>`;
+  });
+  if (askRun) {
+    if (askRun.text) parts.push(answerHtml(askRun.text));
+    parts.push(`<div class="text-xs text-gray-400"><i class="fa-solid fa-spinner fa-spin mr-1"></i>${escapeHtml(askRun.status)}</div>`);
+  }
+  const problem = bridgeProblem();
+  if (!parts.length) {
+    parts.push(problem
+      ? `<div class="text-yellow-400 text-xs"><i class="fa-solid fa-triangle-exclamation mr-1"></i>${escapeHtml(problem)}</div>`
+      : '<div class="text-gray-400">Ask about anything the wiki covers. Answers cite their pages: click one to open it.</div>');
+  }
+  box.innerHTML = parts.join('');
+  if (atBottom) box.scrollTop = box.scrollHeight;
+  const send = document.getElementById('askSend');
+  send.innerText = askRun ? 'Stop' : 'Ask';
+}
+
+function newConversation() {
+  if (askRun) askRun.controller.abort();
+  askRun = null;
+  askMessages = [];
+  askSession = null;
+  renderAsk();
+}
+
+async function askWiki(question) {
+  await checkBridge();
+  if (askRun) return;
+  const problem = bridgeProblem();
+  askMessages.push({ role: 'user', text: question });
+  if (problem) {
+    askMessages.push({ role: 'error', text: problem });
+    return renderAsk();
+  }
+  const run = askRun = { controller: new AbortController(), status: 'Starting Copilot…', text: '' };
+  renderAsk();
+  document.getElementById('askMessages').scrollTop = 1e9;
+
+  let result = null;
+  try {
+    if (currentDoc && isDirty(currentDoc)) await saveCurrentDoc(true); // Copilot reads from disk
+    const res = await fetch('/api/ask', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ question, session: askSession }),
+      signal: run.controller.signal,
+    });
+    if (!res.ok) throw new Error((await res.json()).error);
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let pending = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const lines = (pending + value).split('\n');
+      pending = lines.pop();
+      for (const event of lines.map(line => JSON.parse(line))) {
+        if (event.type === 'tool') run.status = `${event.text}…`;
+        else if (event.type === 'start') { run.text = ''; run.status = 'Writing…'; }
+        else if (event.type === 'delta') run.text += event.text;
+        else if (event.type === 'error') throw new Error(event.error);
+        else if (event.type === 'done') result = event;
+      }
+      if (askRun === run && !run.frame) run.frame = requestAnimationFrame(() => { run.frame = null; if (askRun === run) renderAsk(); });
+    }
+    if (!result) throw new Error('The server closed the connection.');
+  } catch (e) {
+    if (askRun !== run) return; // A new conversation was started
+    askMessages.push({ role: 'error', text: e.name === 'AbortError' ? 'Stopped.' : e.message });
+  }
+  if (askRun !== run) return;
+  askRun = null;
+  if (result) {
+    askSession = result.session;
+    askMessages.push({ role: 'answer', text: result.answer });
+  }
+  renderAsk();
+}
+
+document.getElementById('askForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (askRun) return askRun.controller.abort();
+  const question = askInput.value.trim();
+  if (!question) return;
+  askInput.value = '';
+  askWiki(question);
+});
+
+askInput.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+  e.preventDefault();
+  if (!askRun) document.getElementById('askForm').requestSubmit();
+});
+
+document.getElementById('askMessages').addEventListener('click', (e) => {
+  const copy = e.target.closest('[data-copy]');
+  if (copy) return copyToClipboard(askMessages[Number(copy.dataset.copy)].text, 'Answer copied');
+  handleLinkClick(e);
+});
+
+
 // --- 12. FILE CREATION & UTILS ---
 
 const modal = document.getElementById('newFileModal');
@@ -2452,6 +2616,7 @@ window.addEventListener('DOMContentLoaded', async () => {
    document.getElementById('fileList').innerHTML = '';
    initEditor();
    setViewMode(prefs.get('viewMode', 'live'));
+   checkBridge();
    await checkRecentFolder();
    watchDisk();
 });

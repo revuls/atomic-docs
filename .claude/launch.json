@@ -4,8 +4,24 @@
     {
       "name": "atomic-docs",
       "runtimeExecutable": "python3",
-      "runtimeArgs": ["-m", "http.server", "8791"],
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8791"
+      ],
       "port": 8791
+    },
+    {
+      "name": "atomic-docs-copilot",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "wiki.mjs",
+        "serve",
+        "example-wiki",
+        "--port",
+        "8792"
+      ],
+      "port": 8792
     }
   ]
 }

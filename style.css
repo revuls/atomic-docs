@@ -564,3 +564,24 @@
   color: #9ca3af;
   font-size: 0.8em;
 }
+
+/* Ask panel: narrower than a page */
+.ask-answer {
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.ask-answer h1,
+.ask-answer h2,
+.ask-answer h3 {
+  font-size: 1rem;
+  margin: 0.75rem 0 0.4rem;
+  padding: 0;
+  border: none;
+}
+
+.ask-answer p,
+.ask-answer ul,
+.ask-answer ol {
+  margin-bottom: 0.6rem;
+}

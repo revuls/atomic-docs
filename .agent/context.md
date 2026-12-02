@@ -24,6 +24,11 @@ El sistema implementa el patrón LLM Wiki (ver `README.md`).
 - **Carpetas**: cada página va en `wiki/<TYPES[type].dir>/`, con subcarpetas de tema opcionales. `planOrganize()` calcula los movimientos sin escribir; la CLI (`organize`) y la app (`applyOrganize()`) los aplican. Lint avisa con `misplaced`.
 - **Wiki ops**: `initWiki()`, `updateSchema()`, `organizePages()`, `rebuildIndex()`, `openLintModal()`, `copySearchContext()`.
 
+## Preguntar con Copilot
+- `serve.mjs` sirve la app (lista blanca de ficheros, CSP) y expone `GET /api/status` y `POST /api/ask` (NDJSON: `tool`, `start`, `delta`, `done`, `error`). Solo acepta su propio Host y Origin.
+- `copilotArgs()` limita a Copilot a `view`, `grep` y `glob` dentro de la wiki. No añadir permisos de escritura, shell o red sin rediseñar la seguridad: `raw/` contiene texto de terceros. Sin shell al lanzar procesos.
+- UI en `app.js`, sección 11.6. Si `/api/status` no existe (servidor estático), el botón **Ask** no aparece y todo lo demás funciona igual. Las respuestas se muestran sin imágenes (`sanitizeHtml(..., { images: false })`).
+
 ## Consideraciones de Diseño
 - Nada se carga de otros servidores: librerías, iconos y `tailwind.css` (generado) están en `vendor/`.
 - Imágenes de las páginas: `sanitizeHtml()` les quita el `src` local y `loadImages()`/`showImage()` las leen de la carpeta (`WikiCore.resolveFile`). El editor usa `ImageWidget`.

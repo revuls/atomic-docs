@@ -128,6 +128,37 @@ Además:
 - **Lint**: enlaces rotos, huérfanas, páginas fuera de su carpeta, sin summary, fuentes raw sin ingerir, páginas obsoletas
   respecto a sus fuentes, páginas "deseadas". **Copy as prompt** se lo pasa a tu agente.
 
+### Preguntar a la wiki con GitHub Copilot (opcional)
+
+Con **Ask** haces preguntas desde la app y Copilot responde citando las páginas, en las que puedes
+pulsar. Usa tu propio plan de Copilot; no hacen falta claves de API.
+
+1. Instala [Node.js](https://nodejs.org) 22 o superior y Copilot CLI:
+
+```bash
+npm install -g @github/copilot
+```
+
+2. Ejecuta `copilot`, escribe `/login`, inicia sesión y sal con `/exit`. Si tu plan es de empresa,
+   puede que un administrador tenga que habilitar Copilot CLI.
+
+3. Desde la carpeta de Atomic Docs, arranca la app con la ruta de tu wiki (sustituye a `python3 -m http.server`):
+
+```bash
+node wiki.mjs serve ~/mi-wiki
+```
+
+4. Abre http://localhost:8791, elige **la misma carpeta** con *Open Folder* y pulsa **Ask**.
+
+Qué debes saber:
+
+- **Solo lee.** Copilot únicamente tiene herramientas para leer y buscar dentro de la wiki: no puede
+  modificar ficheros, ejecutar comandos ni salir a internet. Para ingerir o corregir, usa tu agente.
+- **Lo que lee se envía a GitHub Copilot**, incluidos los documentos de `raw/` que abra. Comprueba que
+  tu empresa lo permite. Copilot CLI guarda además las conversaciones en `~/.copilot`.
+- Cada pregunta consume cuota de tu plan. `--model <modelo>` elige uno concreto.
+- El servidor solo acepta conexiones de tu equipo y de la propia app. No lo expongas en la red.
+
 ### CLI (agentes)
 
 ```bash
@@ -139,7 +170,7 @@ node .wiki/bin/wiki.mjs search "rate limiting"
 ```
 
 Comandos: `init`, `search`, `context`, `show`, `neighbors`, `tags`, `new`, `organize`, `index`, `lint`,
-`log`, `stats` (`node wiki.mjs --help`). `lint` sale con código 1 si hay errores, útil en CI.
+`log`, `serve`, `stats` (`node wiki.mjs --help`). `lint` sale con código 1 si hay errores, útil en CI.
 
 ### Actualizar una wiki existente
 
@@ -193,6 +224,7 @@ sin ingerir a propósito para ver el lint en acción.
 |---|---|
 | `wiki-core.js` | Lógica compartida navegador/CLI: frontmatter, grafo, BM25, lint, plantillas, índice, carpetas |
 | `wiki.mjs` | CLI para agentes |
+| `serve.mjs` | Servidor local de la app con el puente de solo lectura a Copilot CLI |
 | `editor.js` | Editor Live Preview (CodeMirror 6) |
 | `graph.js` | Vista de grafo (canvas + d3-force), global y local |
 | `app.js` | UI: árbol, navegación, lectura, panel derecho, búsqueda, quick switcher, paleta, init/index/lint |

@@ -34,6 +34,9 @@ Usage: node wiki.mjs <command> [args] [--root DIR]
   lint [--json]                 Health check (exit code 1 if there are errors)
   log <op> <title> [--note TEXT ...]
                                 Append an entry to wiki/log.md
+  serve [dir] [--port N] [--model M] [--copilot-bin PATH]
+                                Open the app at http://localhost:8791 with questions answered by your
+                                GitHub Copilot CLI, read-only (run it from the Atomic Docs folder)
   stats                         Page counts, tokens and health summary
 `;
 
@@ -345,6 +348,16 @@ const commands = {
     if (!op || !title) return fail('usage: log <op> <title> [--note TEXT ...]');
     const file = appendLog(root, op, title, flags.note);
     console.log(`Logged to ${rel(root, file)}`);
+  },
+
+  async serve(root, [dir], flags) {
+    const target = path.resolve(dir || root);
+    if (!fs.existsSync(path.join(target, W.WIKI_DIR))) return fail(`${target} is not a wiki. Pass its folder: node wiki.mjs serve ~/my-wiki`);
+    if (!fs.existsSync(path.join(SCRIPT_DIR, 'serve.mjs'))) return fail(`run it from the Atomic Docs folder: node wiki.mjs serve "${target}"`);
+    const port = Number(flags.port) || 8791;
+    const text = (value) => (typeof value === 'string' ? value : undefined);
+    const { serve } = await import('./serve.mjs');
+    serve({ root: fs.realpathSync(target), load, port, model: text(flags.model), copilotBin: text(flags['copilot-bin']) });
   },
 
   stats(root) {
