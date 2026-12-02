@@ -43,7 +43,8 @@
   const LEGACY_HOME_ID = 'moc-home'; // Entry point of older wikis, replaced by index.md
 
   function today() {
-    return new Date().toISOString().slice(0, 10);
+    const d = new Date(); // The person's day, not the one in UTC
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   }
 
   function slugify(text) {
@@ -614,6 +615,28 @@
     return graph.raw.filter(p => !ingested.has(p));
   }
 
+  // A note or pasted text to keep in raw/: { title, path, content }. Without a title, the first
+  // line is used.
+  function sourceDoc({ title = '', text = '', url = '', folder = '' }) {
+    text = text.replace(/\r\n/g, '\n').trim();
+    const firstLine = parseFrontmatter(text).body.split('\n').find(l => l.trim()) || '';
+    const fromText = firstLine.replace(/^[#>\-*\s]+/, '').trim().replace(/\s+/g, ' ');
+    const untitled = !title.trim();
+    title = (untitled ? fromText || 'Note' : title.trim().replace(/\s+/g, ' ')).slice(0, 120).trim();
+    const dir = [RAW_DIR, ...folder.split('/').map(slugify).filter(Boolean)].join('/');
+    const slug = slugify(title).slice(0, 60).replace(/-+$/, '') || 'note';
+
+    let content = text;
+    if (!parseFrontmatter(text).hasFrontmatter) {
+      const quoted = /[:#"'[\]{}&*!|>%@`]/.test(title) ? `"${title.replace(/"/g, "'")}"` : title;
+      const fm = ['---', `title: ${quoted}`, ...(url.trim() ? [`url: ${url.trim().replace(/\s+/g, '')}`] : []), `date: ${today()}`, '---', ''];
+      // A first line used as the title becomes the heading, not a repetition of it
+      const body = untitled && fromText === title ? text.slice(text.indexOf(firstLine) + firstLine.length).trim() : text;
+      content = `${fm.join('\n')}\n${body === text && /^#\s/.test(text) ? '' : `# ${title}\n\n`}${body}`;
+    }
+    return { title, path: `${dir}/${today()}-${slug}.md`, content: `${content.trimEnd()}\n` };
+  }
+
   function ingestPrompt(paths) {
     const what = paths.length === 1
       ? `Ingest ${paths[0]} following the Ingest workflow in AGENTS.md.`
@@ -841,7 +864,8 @@ Everything starts at [[index]]: the catalog of every page, grouped by type.
 
 ## The loop
 
-1. **Capture** — drop the source on the app window, or copy it to \`raw/\` (PDF, clipped article, meeting notes). Name it
+1. **Capture** — write or paste it in *New Source* (\`Ctrl/Cmd+Alt+N\`), drop the file on the app
+   window, or copy it to \`raw/\` (PDF, clipped article, meeting notes). Name it
    \`YYYY-MM-DD-topic.ext\` and use subfolders if you like (\`raw/articles/\`, \`raw/meetings/\`).
    It stays in *Sources* until step 2.
 2. **Ingest** — ask the agent to ingest it: *Sources → Copy prompt*, or the one below. Review what it proposes before it
@@ -893,6 +917,7 @@ Links use the id, not the path, so moving a page never breaks them. When a folde
 | Run a command | \`Ctrl/Cmd+P\` (command palette) |
 | Graph of all pages | \`Ctrl/Cmd+G\` — click a node to open it |
 | Reading ⇄ editing | \`Ctrl/Cmd+E\` |
+| Change wiki | \`Ctrl/Cmd+Alt+W\`, or click the name of the folder |
 | Back / forward | \`Ctrl/Cmd+Alt+←/→\` |
 | Link a page | type \`[[\` and pick from the list |
 | Preview a link | hover it |
@@ -1061,7 +1086,7 @@ updated: YYYY-MM-DD            # last time the content changed
 \`\`\`
 
 \`src-\` pages use \`raw: raw/<file>\` instead of \`sources:\`, plus \`url:\`, \`author:\` and \`date:\`
-(publication date) when known.
+(publication date) when known. Sources written in the app have their \`url:\` and \`date:\` at the top.
 
 The **summary is the most important line**: the index shows it and search ranks it highly.
 Write it as the answer to "what will I learn here?". Bad: "Notes about billing." Good: "How
@@ -1274,7 +1299,7 @@ Operations: \`ingest\`, \`query\`, \`lint\`, \`refactor\` (merge, split, rename,
 `;
 
   return {
-    IMAGE_RE, resolveFile, parseImageAlt, isFileEmbed, pendingSources, ingestPrompt,
+    IMAGE_RE, resolveFile, parseImageAlt, isFileEmbed, pendingSources, sourceDoc, ingestPrompt,
     syncState, sameText, isSafeUrl, GIT_FILES,
     planOrganize, organizeNotes, typeDir, pagePath, WAY_OF_WORKING_ID,
     TYPES, META_IDS, WIKI_DIR, RAW_DIR, BIN_DIR, GRAPH_PATH,

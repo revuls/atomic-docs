@@ -75,10 +75,12 @@
     <!-- Left Sidebar (File Tree + Search) -->
     <aside class="w-64 bg-gray-800 border-r border-gray-700 flex flex-col flex-shrink-0">
       <!-- Folder Info Area -->
-      <div class="p-3 border-b border-gray-700 bg-gray-900 flex items-center gap-2">
+      <button onclick="openWikis()" title="Change wiki (Ctrl/Cmd+Alt+W)"
+        class="w-full p-3 border-b border-gray-700 bg-gray-900 hover:bg-gray-700 flex items-center gap-2 text-left transition">
         <i class="fa-solid fa-folder text-blue-400"></i>
-        <span id="currentFolderName" class="text-sm font-semibold text-gray-300 truncate">No folder opened</span>
-      </div>
+        <span id="currentFolderName" class="flex-1 text-sm font-semibold text-gray-300 truncate">No folder opened</span>
+        <i class="fa-solid fa-chevron-down text-[10px] text-gray-500"></i>
+      </button>
 
       <!-- Search + New Page -->
       <div class="p-2 border-b border-gray-700 flex flex-col gap-2">
@@ -90,6 +92,11 @@
         <button id="newFileBtn" onclick="openNewFileModal()" disabled
           class="w-full bg-gray-700 hover:bg-gray-600 disabled:opacity-50 disabled:cursor-not-allowed text-gray-200 text-xs py-1.5 rounded transition flex items-center justify-center gap-2 border border-gray-600">
           <i class="fa-solid fa-plus-circle"></i> New Page
+        </button>
+        <button id="newSourceBtn" onclick="openSourceModal()"
+          class="hidden w-full bg-gray-700 hover:bg-gray-600 text-gray-200 text-xs py-1.5 rounded transition flex items-center justify-center gap-2 border border-gray-600"
+          title="Write or paste a document into raw/ (Ctrl/Cmd+Alt+N)">
+          <i class="fa-solid fa-pen-to-square"></i> New Source
         </button>
         <button id="inboxBtn" onclick="openInbox()"
           class="hidden w-full bg-gray-700 hover:bg-gray-600 text-gray-200 text-xs py-1.5 rounded transition flex items-center justify-center gap-2 border border-gray-600"
@@ -195,12 +202,9 @@
       <p class="text-lg mb-2">Open a local folder to get started.</p>
       <p class="text-sm text-gray-600 mb-6 max-w-md text-center">Then press <b>Init Wiki</b> to turn it into an LLM Wiki: immutable sources in <code>raw/</code>, atomic pages in <code>wiki/</code> (one folder per type, starting at <code>index.md</code>), an <code>AGENTS.md</code> for any LLM and a <b>Way of working</b> page for people.</p>
 
-      <div id="recentFolderContainer" class="hidden flex flex-col items-center mt-4 border-t border-gray-700 pt-6">
-         <p class="text-sm mb-3">Recent Folder:</p>
-         <button onclick="loadRecentFolder()" id="recentFolderBtn"
-            class="bg-gray-800 hover:bg-gray-700 border border-gray-700 text-blue-400 px-6 py-2 rounded font-mono text-sm shadow-md transition flex items-center gap-2">
-            <i class="fa-solid fa-clock-rotate-left"></i> <span id="recentFolderName">my-folder</span>
-         </button>
+      <div id="recentFolderContainer" class="hidden w-96 max-w-full mt-4 border-t border-gray-700 pt-6">
+         <p class="text-sm mb-3 text-center">Your wikis</p>
+         <div id="startWikis" class="space-y-1 text-sm"></div>
       </div>
 
       <div id="shortcutsHint" class="hidden mt-6 text-xs text-gray-500 grid grid-cols-2 gap-x-6 gap-y-2">
@@ -310,14 +314,60 @@
       <p class="text-xs text-gray-400 mb-4">Files in <code>raw/</code> that no page covers yet. Copy the prompt and paste it in your agent, opened in this folder.</p>
       <div id="inboxList" class="flex-1 overflow-y-auto space-y-1 text-sm"></div>
       <div class="flex justify-between items-center gap-3 mt-4 pt-4 border-t border-gray-700">
-        <button onclick="document.getElementById('sourceInput').click()"
-          class="bg-gray-700 hover:bg-gray-600 text-gray-200 px-4 py-2 rounded text-sm flex items-center gap-2">
-          <i class="fa-solid fa-plus"></i> Add files</button>
+        <div class="flex gap-2">
+          <button onclick="closeInbox(); openSourceModal()"
+            class="bg-gray-700 hover:bg-gray-600 text-gray-200 px-4 py-2 rounded text-sm flex items-center gap-2">
+            <i class="fa-solid fa-pen-to-square"></i> Write one</button>
+          <button onclick="document.getElementById('sourceInput').click()"
+            class="bg-gray-700 hover:bg-gray-600 text-gray-200 px-4 py-2 rounded text-sm flex items-center gap-2">
+            <i class="fa-solid fa-plus"></i> Add files</button>
+        </div>
         <button id="inboxCopyAll" onclick="copyIngestPrompt(pendingSources())"
           class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded text-sm font-semibold flex items-center gap-2">
           <i class="fa-solid fa-copy"></i> Copy prompt for all</button>
       </div>
       <input type="file" id="sourceInput" multiple class="hidden">
+    </div>
+  </div>
+
+  <!-- Modal: new document in raw/ -->
+  <div id="sourceModal" class="fixed inset-0 bg-black bg-opacity-70 hidden flex items-center justify-center z-50">
+    <form id="sourceForm" class="bg-gray-800 rounded-lg shadow-xl w-[42rem] max-w-full h-[80vh] border border-gray-700 p-6 flex flex-col gap-3">
+      <div class="flex items-center justify-between">
+        <h2 class="text-xl font-bold text-white"><i class="fa-solid fa-pen-to-square text-orange-400 mr-2"></i>New Source</h2>
+        <button type="button" onclick="closeSourceModal()" class="text-gray-400 hover:text-white" title="Close (the draft is kept)"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <input type="text" id="sourceTitle" placeholder="Title (optional: the first line is used)" autocomplete="off"
+        class="w-full bg-gray-900 border border-gray-600 text-white p-2 rounded focus:border-blue-500 focus:outline-none text-sm">
+      <textarea id="sourceText" placeholder="Write or paste anything: meeting notes, an email, an article, an idea…"
+        class="flex-1 w-full bg-gray-900 border border-gray-600 text-gray-200 p-3 rounded focus:border-blue-500 focus:outline-none text-sm font-mono"></textarea>
+      <div class="flex gap-3">
+        <input type="text" id="sourceUrl" placeholder="Where it comes from (URL, optional)" autocomplete="off"
+          class="flex-1 min-w-0 bg-gray-900 border border-gray-600 text-gray-200 p-2 rounded focus:border-blue-500 focus:outline-none text-xs">
+        <input type="text" id="sourceFolder" list="sourceFolders" placeholder="Folder (optional)" autocomplete="off"
+          class="w-48 bg-gray-900 border border-gray-600 text-gray-200 p-2 rounded focus:border-blue-500 focus:outline-none text-xs">
+        <datalist id="sourceFolders"></datalist>
+      </div>
+      <div class="flex items-center justify-between gap-3">
+        <span id="sourcePreview" class="text-xs font-mono text-blue-300 truncate"></span>
+        <button type="submit" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded text-sm font-semibold flex-shrink-0" title="Ctrl/Cmd+Enter">Save in raw/</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Modal: wikis -->
+  <div id="wikisModal" class="fixed inset-0 bg-black bg-opacity-70 hidden flex items-center justify-center z-50">
+    <div class="bg-gray-800 rounded-lg shadow-xl w-[30rem] max-w-full max-h-[80vh] border border-gray-700 p-6 flex flex-col">
+      <div class="flex items-center justify-between mb-4">
+        <h2 class="text-xl font-bold text-white"><i class="fa-solid fa-folder-tree text-blue-400 mr-2"></i>Your wikis</h2>
+        <button onclick="closeWikis()" class="text-gray-400 hover:text-white" title="Close"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div id="wikisList" class="flex-1 overflow-y-auto space-y-1 text-sm"></div>
+      <div class="mt-4 pt-4 border-t border-gray-700">
+        <button onclick="closeWikis(); openFolder()"
+          class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded text-sm font-semibold flex items-center gap-2">
+          <i class="fa-solid fa-folder-open"></i> Open another folder</button>
+      </div>
     </div>
   </div>
 

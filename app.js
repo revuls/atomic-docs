@@ -140,9 +140,12 @@ const prefs = {
   },
 };
 
-// --- 1.5 INDEXEDDB RECENT FOLDERS ---
+// --- 1.5 WIKIS (folders opened before, kept in IndexedDB) ---
 const DB_NAME = 'AtomicDocsDB';
 const STORE_NAME = 'handles';
+let wikis = []; // { id, name, handle, opened }, the most recent first
+let currentWikiId = null;
+let switching = false;
 
 function initDB() {
   return new Promise((resolve, reject) => {
@@ -155,54 +158,125 @@ function initDB() {
   });
 }
 
-async function saveHandle(handle) {
+async function readStored(key) {
   const db = await initDB();
   return new Promise((resolve, reject) => {
-    const transaction = db.transaction([STORE_NAME], 'readwrite');
-    const store = transaction.objectStore(STORE_NAME);
-    store.put(handle, 'recentFolder');
-    transaction.oncomplete = () => resolve();
-    transaction.onerror = () => reject(transaction.error);
-  });
-}
-
-async function loadHandle() {
-  const db = await initDB();
-  return new Promise((resolve, reject) => {
-    const transaction = db.transaction([STORE_NAME], 'readonly');
-    const store = transaction.objectStore(STORE_NAME);
-    const request = store.get('recentFolder');
+    const request = db.transaction([STORE_NAME], 'readonly').objectStore(STORE_NAME).get(key);
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
+  }).finally(() => db.close());
+}
+
+async function loadWikis() {
+  try {
+    wikis = await readStored('wikis') || [];
+    if (!wikis.length) { // Earlier versions only remembered the last folder
+      const handle = await readStored('recentFolder');
+      if (handle) wikis = [{ id: crypto.randomUUID(), name: handle.name, handle, opened: Date.now() }];
+    }
+  } catch (e) {
+    console.warn('Could not load the list of wikis', e);
+  }
+  renderWikis();
+}
+
+// Another tab may have changed the list: read it and write it back in one transaction.
+async function updateWikis(change) {
+  try {
+    const db = await initDB();
+    await new Promise((resolve, reject) => {
+      const transaction = db.transaction([STORE_NAME], 'readwrite');
+      const store = transaction.objectStore(STORE_NAME);
+      store.get('wikis').onsuccess = (e) => {
+        wikis = change(e.target.result || wikis).sort((a, b) => b.opened - a.opened);
+        store.put(wikis, 'wikis');
+        store.delete('recentFolder');
+      };
+      transaction.oncomplete = resolve;
+      transaction.onerror = () => reject(transaction.error);
+    }).finally(() => db.close());
+  } catch (e) {
+    console.warn('Could not save the list of wikis', e);
+  }
+  renderWikis();
+}
+
+// Adds a folder to the list, or marks it as the last one used. Returns its entry.
+async function rememberWiki(handle) {
+  let entry = null;
+  for (const wiki of wikis) {
+    if (await handle.isSameEntry(wiki.handle).catch(() => false)) entry = wiki;
+  }
+  entry = { id: crypto.randomUUID(), name: handle.name, ...entry, handle, opened: Date.now() };
+  await updateWikis(list => [entry, ...list.filter(w => w.id !== entry.id)]);
+  return entry;
+}
+
+function renderWikis() {
+  const rows = wikis.map(w => `
+    <div class="flex items-center gap-2 rounded hover:bg-gray-700 ${w.id === currentWikiId ? 'bg-gray-700' : ''}">
+      <button data-open-wiki="${escapeHtml(w.id)}" class="flex-1 min-w-0 flex items-center gap-2 p-2 text-left text-gray-200" title="Open ${escapeHtml(w.handle.name)}">
+        <i class="fa-solid ${w.id === currentWikiId ? 'fa-check text-green-400' : 'fa-folder text-blue-400'} w-4"></i>
+        <span class="truncate">${escapeHtml(w.name)}</span>
+        ${w.name === w.handle.name ? '' : `<span class="truncate text-xs text-gray-500">${escapeHtml(w.handle.name)}</span>`}
+      </button>
+      <button data-rename-wiki="${escapeHtml(w.id)}" class="text-gray-500 hover:text-blue-300 p-1" title="Change the name shown here"><i class="fa-solid fa-pen text-xs"></i></button>
+      <button data-forget-wiki="${escapeHtml(w.id)}" class="text-gray-500 hover:text-red-400 p-1 mr-1" title="Remove from this list (the folder is not deleted)"><i class="fa-solid fa-xmark"></i></button>
+    </div>`).join('');
+  document.getElementById('wikisList').innerHTML = rows || '<div class="text-gray-400 py-4 text-center">Folders you open will be listed here.</div>';
+  document.getElementById('startWikis').innerHTML = rows;
+  document.getElementById('recentFolderContainer').classList.toggle('hidden', !wikis.length || !!directoryHandle);
+  const current = wikis.find(w => w.id === currentWikiId);
+  if (current) document.getElementById('currentFolderName').innerText = current.name;
+}
+
+function openWikis() {
+  document.getElementById('wikisModal').classList.remove('hidden');
+}
+
+function closeWikis() {
+  document.getElementById('wikisModal').classList.add('hidden');
+}
+
+for (const id of ['wikisList', 'startWikis']) {
+  document.getElementById(id).addEventListener('click', (e) => {
+    const { openWiki: open, renameWiki, forgetWiki } = e.target.closest('button')?.dataset || {};
+    if (open) return switchWiki(open);
+    if (renameWiki) {
+      const name = prompt('Name shown in the app (the folder is not renamed):', wikis.find(w => w.id === renameWiki).name)?.trim();
+      if (name) updateWikis(list => list.map(w => (w.id === renameWiki ? { ...w, name } : w)));
+    }
+    if (forgetWiki) updateWikis(list => list.filter(w => w.id !== forgetWiki));
   });
 }
 
-async function checkRecentFolder() {
+async function switchWiki(id) {
+  const wiki = wikis.find(w => w.id === id);
+  if (!wiki) return;
+  if (id === currentWikiId) return closeWikis();
   try {
-    const handle = await loadHandle();
-    if (handle) {
-      document.getElementById('recentFolderContainer').classList.remove('hidden');
-      document.getElementById('recentFolderName').innerText = handle.name;
-    }
+    // The browser asks again for folders opened in an earlier visit
+    if (await wiki.handle.queryPermission({ mode: 'readwrite' }) !== 'granted' &&
+        await wiki.handle.requestPermission({ mode: 'readwrite' }) !== 'granted') return;
+    await wiki.handle.values().next(); // Throws if the folder was moved or deleted
+    closeWikis();
+    await openWiki(wiki.handle);
   } catch (e) {
-    console.warn("Could not load recent folder", e);
+    console.error(e);
+    showToast(e.name === 'NotFoundError' ? `"${wiki.name}" is no longer where it was. Open it again or remove it from the list.` : `Could not open "${wiki.name}".`);
   }
 }
 
-async function loadRecentFolder() {
+// Opens a folder chosen by the user and keeps it in the list.
+async function openWiki(handle) {
+  if (switching) return;
+  switching = true;
   try {
-    const handle = await loadHandle();
-    if (handle) {
-      const permission = await handle.queryPermission({ mode: 'readwrite' });
-      if (permission !== 'granted') {
-        const request = await handle.requestPermission({ mode: 'readwrite' });
-        if (request !== 'granted') return;
-      }
-      await useDirectory(handle);
-    }
-  } catch (e) {
-    console.error(e);
-    showToast("Error loading recent folder.");
+    if (!await useDirectory(handle)) return;
+    currentWikiId = (await rememberWiki(handle)).id;
+    renderWikis();
+  } finally {
+    switching = false;
   }
 }
 
@@ -214,8 +288,7 @@ async function openFolder() {
     const handle = await window.showDirectoryPicker({
       mode: 'readwrite'
     });
-    await saveHandle(handle);
-    await useDirectory(handle);
+    await openWiki(handle);
   } catch (error) {
     if (error.name !== 'AbortError') {
       console.error(error);
@@ -224,10 +297,12 @@ async function openFolder() {
   }
 }
 
+// Returns false if the open file has edits that could not be saved.
 async function useDirectory(handle) {
-  if (!await leaveCurrentDoc()) return;
+  if (!await leaveCurrentDoc()) return false;
   if (indexTimeout) await rebuildIndex(true); // Pending in the folder we are leaving
   directoryHandle = handle;
+  currentWikiId = null;
 
   document.getElementById('currentFolderName').innerText = directoryHandle.name;
   ['newFileBtn', 'searchInput', 'initWikiBtn', 'rebuildIndexBtn', 'lintBtn', 'graphBtn', 'quickSwitcherBtn'].forEach(id => {
@@ -244,6 +319,7 @@ async function useDirectory(handle) {
   currentFilePath = null;
   navHistory = [];
   navIndex = -1;
+  searchInput.value = '';
   showMain('empty');
   document.getElementById('shortcutsHint').classList.remove('hidden');
   document.getElementById('recentFolderContainer').classList.add('hidden');
@@ -252,7 +328,8 @@ async function useDirectory(handle) {
 
   // Like Obsidian's homepage: start on the wiki's entry point if there is one.
   const home = documents.find(d => d.path === indexPath());
-  if (home) selectFile(home.path);
+  if (home) await selectFile(home.path);
+  return true;
 }
 
 // Resolve "a/b/c.md" to a file handle, optionally creating folders and file.
@@ -1897,6 +1974,8 @@ function openQuickSwitcher() {
 
 const commands = [
   { label: 'Open page (quick switcher)', hint: '⌘O', icon: 'fa-magnifying-glass', run: () => openQuickSwitcher() },
+  { label: 'New source in raw/', hint: '⌘⌥N', icon: 'fa-pen-to-square', run: () => openSourceModal() },
+  { label: 'Change wiki…', hint: '⌘⌥W', icon: 'fa-folder-tree', run: () => openWikis() },
   { label: 'New page', icon: 'fa-plus', run: () => openNewFileModal() },
   { label: 'Open graph view', hint: '⌘G', icon: 'fa-diagram-project', run: () => toggleGraphView(true) },
   { label: 'Toggle reading / editing', hint: '⌘E', icon: 'fa-book-open', run: () => toggleReading() },
@@ -2224,7 +2303,7 @@ function pendingSources() {
 
 function renderInbox() {
   const pending = pendingSources();
-  document.getElementById('inboxBtn').classList.toggle('hidden', !hasWikiDir);
+  for (const id of ['inboxBtn', 'newSourceBtn']) document.getElementById(id).classList.toggle('hidden', !hasWikiDir);
   const badge = document.getElementById('inboxBadge');
   badge.innerText = pending.length;
   badge.classList.toggle('hidden', !pending.length);
@@ -2274,6 +2353,83 @@ document.getElementById('sourceInput').addEventListener('change', async (e) => {
   const files = [...e.target.files];
   e.target.value = ''; // So the same file can be chosen again
   await addSources(files);
+});
+
+// --- New document in raw/ ---
+
+const sourceModal = document.getElementById('sourceModal');
+const sourceFields = { title: 'sourceTitle', text: 'sourceText', url: 'sourceUrl', folder: 'sourceFolder' };
+for (const key of Object.keys(sourceFields)) sourceFields[key] = document.getElementById(sourceFields[key]);
+
+function sourceDraft() {
+  return Object.fromEntries(Object.entries(sourceFields).map(([key, el]) => [key, el.value]));
+}
+
+function updateSourcePreview() {
+  const draft = sourceDraft();
+  document.getElementById('sourcePreview').innerText = draft.title.trim() || draft.text.trim()
+    ? `${document.getElementById('currentFolderName').innerText} / ${WikiCore.sourceDoc(draft).path}` : '';
+}
+
+function openSourceModal() {
+  if (!directoryHandle) return showToast('Open a folder first.');
+  if (!hasWikiDir) return showToast('This folder is not a wiki yet: run Init Wiki first.');
+  const draft = prefs.get('sourceDraft', {}); // Whatever was being written when it was closed
+  for (const [key, el] of Object.entries(sourceFields)) el.value = draft[key] || '';
+
+  const folders = new Set();
+  for (const path of fileIndex.keys()) {
+    const dirs = path.split('/').slice(1, -1);
+    if (WikiCore.isRawPath(path) && dirs.length && dirs[0] !== 'assets') folders.add(dirs.join('/'));
+  }
+  document.getElementById('sourceFolders').innerHTML = [...folders].sort().map(f => `<option value="${escapeHtml(f)}"></option>`).join('');
+  sourceModal.classList.remove('hidden');
+  updateSourcePreview();
+  sourceFields.text.focus();
+}
+
+function closeSourceModal() {
+  sourceModal.classList.add('hidden');
+}
+
+document.getElementById('sourceForm').addEventListener('input', () => {
+  prefs.set('sourceDraft', sourceDraft());
+  updateSourcePreview();
+});
+
+document.getElementById('sourceForm').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    e.currentTarget.requestSubmit();
+  }
+});
+
+let savingSource = false;
+document.getElementById('sourceForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const draft = sourceDraft();
+  if (savingSource) return;
+  if (!draft.text.trim()) return showToast('Write or paste something first.');
+  if (WikiCore.slugify(draft.folder.split('/')[0]) === 'assets') return showToast('raw/assets is for images: choose another folder.');
+  savingSource = true;
+  try {
+    const doc = WikiCore.sourceDoc(draft);
+    const path = await enqueue(async () => {
+      let free = doc.path;
+      for (let n = 2; await fileExists(free); n++) free = doc.path.replace(/\.md$/, `-${n}.md`);
+      await writeFile(free, doc.content);
+      return free;
+    });
+    prefs.set('sourceDraft', { folder: draft.folder }); // The next one often goes to the same place
+    closeSourceModal();
+    await scanAndRenderDirectory();
+    showToast(`Saved ${path}`);
+  } catch (error) {
+    console.error(error);
+    showToast('It could not be saved. Your text is still here.');
+  } finally {
+    savingSource = false;
+  }
 });
 
 async function sameBytes(a, b) {
@@ -2452,7 +2608,7 @@ window.addEventListener('DOMContentLoaded', async () => {
    document.getElementById('fileList').innerHTML = '';
    initEditor();
    setViewMode(prefs.get('viewMode', 'live'));
-   await checkRecentFolder();
+   await loadWikis();
    watchDisk();
 });
 
@@ -2516,12 +2672,18 @@ document.addEventListener('keydown', function (e) {
     hideHoverCard();
     closeLintModal();
     closeInbox();
+    closeSourceModal();
+    closeWikis();
     return;
   }
   if (!mod) return;
   const key = e.key.toLowerCase();
   let handled = true;
-  if (key === 's') saveCurrentDoc();
+  // With Alt the character changes on some keyboards: use the key itself. AltGr types characters
+  const alt = e.altKey && !e.getModifierState('AltGraph');
+  if (alt && e.code === 'KeyN') openSourceModal();
+  else if (alt && e.code === 'KeyW') openWikis();
+  else if (key === 's') saveCurrentDoc();
   else if (key === 'o' && !e.shiftKey) openQuickSwitcher();
   else if (key === 'p' && !e.shiftKey) { if (directoryHandle) openCommandPalette(); }
   else if (key === 'g' && !e.shiftKey) toggleGraphView();

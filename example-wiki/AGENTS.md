@@ -74,7 +74,7 @@ updated: YYYY-MM-DD            # last time the content changed
 ```
 
 `src-` pages use `raw: raw/<file>` instead of `sources:`, plus `url:`, `author:` and `date:`
-(publication date) when known.
+(publication date) when known. Sources written in the app have their `url:` and `date:` at the top.
 
 The **summary is the most important line**: the index shows it and search ranks it highly.
 Write it as the answer to "what will I learn here?". Bad: "Notes about billing." Good: "How
