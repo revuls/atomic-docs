@@ -228,7 +228,7 @@ async function useDirectory(handle) {
   if (!await leaveCurrentDoc()) return;
   if (indexTimeout) await rebuildIndex(true); // Pending in the folder we are leaving
   directoryHandle = handle;
-  newConversation();
+  if (!job && !askRun) newConversation(); // An open change belongs to the server's folder
 
   document.getElementById('currentFolderName').innerText = directoryHandle.name;
   ['newFileBtn', 'searchInput', 'initWikiBtn', 'rebuildIndexBtn', 'lintBtn', 'graphBtn', 'quickSwitcherBtn'].forEach(id => {
@@ -1915,7 +1915,8 @@ const commands = [
   { label: 'Open way of working', icon: 'fa-route', run: () => openPage('gde-way-of-working') },
   { label: 'Open log', icon: 'fa-clock-rotate-left', run: () => openPage('log') },
   { label: 'Rebuild index', icon: 'fa-rotate', run: () => rebuildIndex() },
-  { label: 'Ask the wiki', icon: 'fa-comments', run: () => (bridge ? toggleAsk(true) : showToast('Start the app with "node wiki.mjs serve" to ask questions.')) },
+  { label: 'Ask the wiki', icon: 'fa-comments', run: () => openAi('ask') },
+  { label: 'Change the wiki with AI', icon: 'fa-wand-magic-sparkles', run: () => openAi('change') },
   { label: 'Sources to ingest', icon: 'fa-inbox', run: () => openInbox() },
   { label: 'Add source files to raw/…', icon: 'fa-file-import', run: () => document.getElementById('sourceInput').click() },
   { label: 'Lint wiki', icon: 'fa-stethoscope', run: () => openLintModal() },
@@ -2241,6 +2242,7 @@ function renderInbox() {
           <div class="flex items-center gap-3 p-2 rounded hover:bg-gray-700">
             <i class="fa-solid ${dec.icon} ${dec.color} w-4"></i>
             <button data-open="${escapeHtml(path)}" class="flex-1 min-w-0 truncate text-left text-gray-200 hover:text-blue-300" title="Open ${escapeHtml(path)}">${escapeHtml(path.slice(WikiCore.RAW_DIR.length + 1))}</button>
+            ${aiReady() ? `<button data-ingest="${escapeHtml(path)}" class="text-xs bg-blue-600 hover:bg-blue-500 text-white rounded px-2 py-1 flex-shrink-0">Ingest</button>` : ''}
             <button data-prompt="${escapeHtml(path)}" class="text-xs text-blue-400 hover:text-blue-300 flex-shrink-0"><i class="fa-solid fa-copy mr-1"></i>Copy prompt</button>
           </div>`;
       }).join('')
@@ -2269,6 +2271,10 @@ document.getElementById('inboxList').addEventListener('click', (e) => {
   const button = e.target.closest('button');
   if (!button) return;
   if (button.dataset.prompt) return copyIngestPrompt([button.dataset.prompt]);
+  if (button.dataset.ingest) {
+    closeInbox();
+    return startJob({ type: 'ingest', path: button.dataset.ingest }, `Ingest ${button.dataset.ingest}`);
+  }
   closeInbox();
   selectFile(button.dataset.open);
 });
@@ -2349,14 +2355,19 @@ window.addEventListener('drop', (e) => {
 }, true);
 
 
-// --- 11.6 ASK THE WIKI (GitHub Copilot CLI through serve.mjs) ---
+// --- 11.6 AI (agent CLIs of this computer, through serve.mjs) ---
 
-let bridge = null; // { folder, pages, copilot } when the app is served by `wiki.mjs serve`
-let askMessages = []; // { role: 'user' | 'answer' | 'error', text }
-let askSession = null; // Copilot conversation, for follow-up questions
-let askRun = null; // Question in progress: { controller, status, text }
+let bridge = null; // { folder, pages, engines, job } when the app is served by `wiki.mjs serve`
+let askMessages = []; // { role: 'user' | 'answer' | 'note' | 'error', text, question }
+let askSession = null; // { id, engine } of the conversation, for follow-up questions
+let askRun = null; // Turn in progress: { controller, status, text }
+let askMode = 'ask';
+let job = null; // Change being prepared: { id, type, title, engine, phase: 'plan' | 'review', text, changes, ignored, lint }
+let rejected = new Set(); // Paths of changes the person has unticked
 const askPanel = document.getElementById('askPanel');
 const askInput = document.getElementById('askInput');
+const askEngine = document.getElementById('askEngine');
+const askModel = document.getElementById('askModel');
 
 async function checkBridge() {
   try {
@@ -2366,8 +2377,27 @@ async function checkBridge() {
     bridge = null; // Plain static server: everything else works the same
   }
   document.getElementById('askBtn').classList.toggle('hidden', !bridge);
-  return bridge;
+  document.querySelectorAll('[data-needs-ai]').forEach(el => el.classList.toggle('hidden', !aiReady()));
+  if (!bridge) return;
+
+  const wanted = askEngine.value || prefs.get('aiEngine', '');
+  askEngine.innerHTML = bridge.engines.map(e => `<option value="${escapeHtml(e.id)}" ${e.version ? '' : 'disabled'}>${escapeHtml(e.label)}${e.version ? '' : ' (not installed)'}</option>`).join('');
+  const ready = bridge.engines.filter(e => e.version);
+  const chosen = ready.find(e => e.id === wanted) || ready[0];
+  askEngine.value = chosen ? chosen.id : '';
+  askModel.value = chosen ? prefs.get(`aiModel.${chosen.id}`, '') : '';
+  if (!askRun) job = bridge.job; // Survives a page reload
 }
+
+function aiReady() {
+  return !!bridge && bridge.engines.some(e => e.version);
+}
+
+askEngine.addEventListener('change', () => {
+  prefs.set('aiEngine', askEngine.value);
+  askModel.value = prefs.get(`aiModel.${askEngine.value}`, '');
+});
+askModel.addEventListener('change', () => prefs.set(`aiModel.${askEngine.value}`, askModel.value.trim()));
 
 function isAskOpen() {
   return !askPanel.classList.contains('hidden');
@@ -2382,12 +2412,20 @@ function toggleAsk(show = !isAskOpen()) {
   askInput.focus();
 }
 
-// The server answers about its own folder, and the browser hides the path of the one opened
-// here: compare their pages.
+function openAi(mode) {
+  if (!bridge) return showToast('Start the app with "node wiki.mjs serve" to use AI.');
+  askMode = mode;
+  toggleAsk(true);
+}
+
+// The server works on its own folder, and the browser hides the path of the one opened here:
+// compare their pages.
 function bridgeProblem() {
   if (!bridge) return 'The server is not running. Start it again with "node wiki.mjs serve".';
-  if (!bridge.copilot) return 'Copilot CLI was not found. Install it with "npm install -g @github/copilot", run "copilot", type /login and restart the server.';
-  if (!directoryHandle || !graph) return `Open the folder "${bridge.folder}" first, to see the pages that answers cite.`;
+  if (!aiReady()) {
+    return `No AI engine was found. Install one, sign in and restart the server:\n${bridge.engines.map(e => `\n${e.label}: ${e.install}, then ${e.login}`).join('')}`;
+  }
+  if (!directoryHandle || !graph) return `Open the folder "${bridge.folder}" first.`;
   const mine = new Set(Object.values(graph.pages).map(p => p.path));
   const shared = bridge.pages.filter(p => mine.has(p)).length;
   if (directoryHandle.name !== bridge.folder || shared < 0.8 * Math.max(mine.size, bridge.pages.length)) {
@@ -2402,6 +2440,45 @@ function answerHtml(text) {
   return `<div class="prose ask-answer">${sanitizeHtml(renderWikiLinks(marked.parse(text)), { images: false })}</div>`;
 }
 
+function changeCounts(change) {
+  const diff = WikiCore.diffLines(change.before, change.after);
+  return { add: diff.filter(l => l.type === 'add').length, del: diff.filter(l => l.type === 'del').length };
+}
+
+function jobHtml() {
+  if (job.phase === 'plan') {
+    return `${answerHtml(job.text)}
+      <div class="flex gap-2">
+        <button data-job="approve" class="bg-blue-600 hover:bg-blue-500 text-white px-3 py-1.5 rounded text-sm font-semibold">Approve and write</button>
+        <button data-job="discard" class="bg-gray-700 hover:bg-gray-600 text-gray-200 px-3 py-1.5 rounded text-sm">Discard</button>
+      </div>`;
+  }
+  const chosen = job.changes.filter(c => !rejected.has(c.path)).length;
+  const badge = { create: ['New', 'text-green-400'], update: ['Changed', 'text-blue-400'], delete: ['Deleted', 'text-red-400'] };
+  const warnings = job.lint.introduced.map(i => `<li>${escapeHtml(i.id)}: ${escapeHtml(i.message)}</li>`).join('');
+  return `${answerHtml(job.text)}
+    ${job.changes.length ? `<div class="border border-gray-700 rounded divide-y divide-gray-700">${job.changes.map((c, i) => {
+      const { add, del } = changeCounts(c);
+      const [label, color] = badge[c.kind];
+      return `<div class="flex items-center gap-2 px-2 py-1.5">
+        <input type="checkbox" data-change="${i}" ${rejected.has(c.path) ? '' : 'checked'} title="Include this change">
+        <button data-view-change="${i}" class="flex-1 min-w-0 text-left hover:text-blue-300" title="${escapeHtml(c.path)}">
+          <span class="block truncate text-gray-200">${escapeHtml(WikiCore.idFromPath(c.path))}</span>
+          <span class="text-[11px] ${color}">${label}</span>
+          <span class="text-[11px] text-gray-500">+${add} −${del}</span>
+          ${addsWebImage(c) ? '<span class="text-[11px] text-yellow-400">Loads images from the web</span>' : ''}
+        </button>
+      </div>`;
+    }).join('')}</div>` : '<div class="text-gray-400">No page was changed.</div>'}
+    ${job.lint.fixed ? `<div class="text-xs text-green-400"><i class="fa-solid fa-circle-check mr-1"></i>Fixes ${job.lint.fixed} problem(s) of the check</div>` : ''}
+    ${warnings ? `<div class="text-xs text-yellow-400">New problems the check would report:<ul class="list-disc pl-5 mt-1">${warnings}</ul></div>` : ''}
+    ${job.ignored.length ? `<div class="text-xs text-gray-400">Not allowed, left out: ${escapeHtml(job.ignored.join(', '))}</div>` : ''}
+    <div class="flex gap-2">
+      ${job.changes.length ? `<button data-job="apply" ${chosen ? '' : 'disabled'} class="bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white px-3 py-1.5 rounded text-sm font-semibold">Save ${chosen} change${chosen === 1 ? '' : 's'}</button>` : ''}
+      <button data-job="discard" class="bg-gray-700 hover:bg-gray-600 text-gray-200 px-3 py-1.5 rounded text-sm">Discard</button>
+    </div>`;
+}
+
 function renderAsk() {
   if (!isAskOpen()) return;
   const box = document.getElementById('askMessages');
@@ -2409,55 +2486,72 @@ function renderAsk() {
   const parts = askMessages.map((m, i) => {
     if (m.role === 'user') return `<div class="bg-gray-700 rounded-lg px-3 py-2 text-gray-100 whitespace-pre-wrap break-words">${escapeHtml(m.text)}</div>`;
     if (m.role === 'error') return `<div class="text-yellow-400 text-xs whitespace-pre-wrap break-words"><i class="fa-solid fa-triangle-exclamation mr-1"></i>${escapeHtml(m.text)}</div>`;
-    return `<div>${answerHtml(m.text)}<button data-copy="${i}" class="text-xs text-blue-400 hover:text-blue-300"><i class="fa-solid fa-copy mr-1"></i>Copy</button></div>`;
+    if (m.role === 'note') return `<div class="text-green-400 text-xs whitespace-pre-wrap break-words"><i class="fa-solid fa-circle-check mr-1"></i>${escapeHtml(m.text)}</div>`;
+    return `<div>${answerHtml(m.text)}
+      <div class="flex gap-4 text-xs text-blue-400">
+        <button data-copy="${i}" class="hover:text-blue-300"><i class="fa-solid fa-copy mr-1"></i>Copy</button>
+        ${job || askRun || !m.question ? '' : `<button data-save="${i}" class="hover:text-blue-300" title="File this answer back into the wiki, so it is there next time"><i class="fa-solid fa-file-import mr-1"></i>Save in the wiki</button>`}
+      </div></div>`;
   });
   if (askRun) {
     if (askRun.text) parts.push(answerHtml(askRun.text));
     parts.push(`<div class="text-xs text-gray-400"><i class="fa-solid fa-spinner fa-spin mr-1"></i>${escapeHtml(askRun.status)}</div>`);
+  } else if (job) {
+    parts.push(`<div class="space-y-3"><div class="text-[11px] uppercase tracking-wide text-gray-500">${job.phase === 'plan' ? 'Plan' : 'Proposed changes'} · ${escapeHtml(job.title)}</div>${jobHtml()}</div>`);
   }
-  const problem = bridgeProblem();
   if (!parts.length) {
+    const problem = bridgeProblem();
     parts.push(problem
-      ? `<div class="text-yellow-400 text-xs"><i class="fa-solid fa-triangle-exclamation mr-1"></i>${escapeHtml(problem)}</div>`
-      : '<div class="text-gray-400">Ask about anything the wiki covers. Answers cite their pages: click one to open it.</div>');
+      ? `<div class="text-yellow-400 text-xs whitespace-pre-wrap"><i class="fa-solid fa-triangle-exclamation mr-1"></i>${escapeHtml(problem)}</div>`
+      : `<div class="text-gray-400 space-y-2">
+          <p><b>Ask</b> anything the wiki covers. Answers cite their pages.</p>
+          <p><b>Change the wiki</b>: describe what you want, such as “merge these two pages” or “create a map for billing”.</p>
+          <p>To ingest a source, use <b>Sources</b>. To fix problems, use <b>Lint</b>.</p></div>`);
   }
   box.innerHTML = parts.join('');
   if (atBottom) box.scrollTop = box.scrollHeight;
-  const send = document.getElementById('askSend');
-  send.innerText = askRun ? 'Stop' : 'Ask';
+
+  const label = bridge?.engines.find(e => e.id === (job ? job.engine : askEngine.value))?.label || 'The AI';
+  document.getElementById('askModes').classList.toggle('hidden', !!job);
+  document.querySelectorAll('#askModes button').forEach(b => b.classList.toggle('active', b.dataset.mode === askMode));
+  askInput.placeholder = job ? (job.phase === 'plan' ? 'What to change in the plan…' : 'What to change in the pages…')
+    : askMode === 'ask' ? 'Ask a question…' : 'Describe the change…';
+  document.getElementById('askNote').innerText = job || askMode === 'change'
+    ? `${label} works on a copy. Nothing is saved until you accept it.`
+    : `${label} only reads the wiki. It uses your plan.`;
+  document.getElementById('askSend').innerText = askRun ? 'Stop' : job ? 'Send' : askMode === 'ask' ? 'Ask' : 'Propose';
+  askEngine.disabled = askModel.disabled = !!job || !!askRun;
 }
 
-function newConversation() {
+async function newConversation() {
   if (askRun) askRun.controller.abort();
+  else if (job && !await discardJob()) return;
   askRun = null;
   askMessages = [];
   askSession = null;
   renderAsk();
 }
 
-async function askWiki(question) {
-  await checkBridge();
-  if (askRun) return;
-  const problem = bridgeProblem();
-  askMessages.push({ role: 'user', text: question });
-  if (problem) {
-    askMessages.push({ role: 'error', text: problem });
-    return renderAsk();
-  }
-  const run = askRun = { controller: new AbortController(), status: 'Starting Copilot…', text: '' };
+async function post(action, body, signal) {
+  const res = await fetch(`/api/${action}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal,
+  });
+  if (!res.ok) throw new Error((await res.json()).error);
+  return res;
+}
+
+// Runs one turn of the AI, showing its progress. Returns the final event, or null if it failed.
+async function runAi(action, body) {
+  if (askRun) return null;
+  const run = askRun = { controller: new AbortController(), status: 'Starting…', text: '' };
   renderAsk();
   document.getElementById('askMessages').scrollTop = 1e9;
 
   let result = null;
+  let error = null;
   try {
-    if (currentDoc && isDirty(currentDoc)) await saveCurrentDoc(true); // Copilot reads from disk
-    const res = await fetch('/api/ask', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ question, session: askSession }),
-      signal: run.controller.signal,
-    });
-    if (!res.ok) throw new Error((await res.json()).error);
+    if (currentDoc && isDirty(currentDoc)) await saveCurrentDoc(true); // The AI reads from disk
+    const res = await post(action, body, run.controller.signal);
     const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
     let pending = '';
     for (;;) {
@@ -2469,32 +2563,111 @@ async function askWiki(question) {
         if (event.type === 'tool') run.status = `${event.text}…`;
         else if (event.type === 'start') { run.text = ''; run.status = 'Writing…'; }
         else if (event.type === 'delta') run.text += event.text;
-        else if (event.type === 'error') throw new Error(event.error);
+        else if (event.type === 'error') { error = event.error; if (event.job) job = event.job; }
         else if (event.type === 'done') result = event;
       }
       if (askRun === run && !run.frame) run.frame = requestAnimationFrame(() => { run.frame = null; if (askRun === run) renderAsk(); });
     }
-    if (!result) throw new Error('The server closed the connection.');
+    if (!result && !error) error = 'The server closed the connection.';
   } catch (e) {
-    if (askRun !== run) return; // A new conversation was started
-    askMessages.push({ role: 'error', text: e.name === 'AbortError' ? 'Stopped.' : e.message });
+    error = e.name === 'AbortError' ? 'Stopped.' : e.message;
   }
-  if (askRun !== run) return;
+  if (askRun !== run) return null; // A new conversation was started
   askRun = null;
+  if (error) askMessages.push({ role: 'error', text: error });
+  if (!isAskOpen()) showToast(error ? 'The AI stopped: open the AI panel' : 'The AI has finished: open the AI panel');
+  return result;
+}
+
+// Shows what was asked and checks that the AI can work on the folder open here.
+async function canRun(text) {
+  if (askRun) { showToast('The AI is still working: wait or stop it first.'); return false; }
+  if (!isAskOpen()) toggleAsk(true);
+  await checkBridge();
+  askMessages.push({ role: 'user', text });
+  const problem = bridgeProblem();
+  if (problem) askMessages.push({ role: 'error', text: problem });
+  renderAsk();
+  return !problem;
+}
+
+async function askWiki(question) {
+  if (!await canRun(question)) return;
+  const engine = askEngine.value;
+  const session = askSession && askSession.engine === engine ? askSession.id : null;
+  const result = await runAi('ask', { question, session, engine, model: askModel.value.trim() });
   if (result) {
-    askSession = result.session;
-    askMessages.push({ role: 'answer', text: result.answer });
+    askSession = { id: result.session, engine };
+    askMessages.push({ role: 'answer', text: result.answer, question });
   }
   renderAsk();
+}
+
+async function startJob(input, label) {
+  if (job) { toggleAsk(true); return showToast('Finish or discard the open change first.'); }
+  if (!await canRun(label)) return;
+  if (job) return renderAsk(); // One was open in the server
+  rejected = new Set();
+  const result = await runAi('job/start', { ...input, engine: askEngine.value, model: askModel.value.trim(), lang: navigator.language });
+  if (result) job = result.job;
+  renderAsk();
+}
+
+function startLintJob(type) {
+  closeLintModal();
+  startJob({ type }, type === 'lint' ? 'Fix the problems of the check' : 'Deep review of the wiki');
+}
+
+async function sendToJob({ text = '', approve = false }) {
+  if (askRun || !job) return;
+  askMessages.push({ role: 'answer', text: job.text }, { role: 'user', text: approve ? 'Approved: write it.' : text });
+  const result = await runAi('job/message', { job: job.id, text, approve });
+  if (result) job = result.job;
+  renderAsk();
+}
+
+async function applyJob() {
+  if (askRun || !job) return;
+  const paths = job.changes.filter(c => !rejected.has(c.path)).map(c => c.path);
+  try {
+    if (currentDoc && isDirty(currentDoc)) await saveCurrentDoc(true); // So that edits here count as a conflict
+    const { applied, conflicts } = await (await post('job/apply', { job: job.id, paths })).json();
+    if (conflicts.length) {
+      askMessages.push({ role: 'error', text: `Nothing was saved, because these pages changed after the AI read them: ${conflicts.join(', ')}.\nUntick them to save the rest, or discard and start again.` });
+    } else {
+      askMessages.push({ role: 'answer', text: job.text }, { role: 'note', text: `Saved ${applied.length} page(s). The index and the log are up to date; previous versions are in .wiki/backup/.` });
+      job = null;
+      await refreshFromDisk();
+      const pending = pendingSources().length;
+      if (pending) askMessages.push({ role: 'note', text: `${pending} source(s) left to ingest: see Sources.` });
+    }
+  } catch (e) {
+    askMessages.push({ role: 'error', text: e.message });
+  }
+  renderAsk();
+}
+
+// Returns false if the change stays open.
+async function discardJob() {
+  if (!job) return true;
+  if (!confirm('Discard this change? Nothing of it is saved in the wiki.')) return false;
+  try { await post('job/discard', { job: job.id }); } catch (e) { console.warn(e); }
+  job = null;
+  closeChange();
+  askMessages.push({ role: 'note', text: 'Discarded. The wiki has not changed.' });
+  renderAsk();
+  return true;
 }
 
 document.getElementById('askForm').addEventListener('submit', (e) => {
   e.preventDefault();
   if (askRun) return askRun.controller.abort();
-  const question = askInput.value.trim();
-  if (!question) return;
+  const text = askInput.value.trim();
+  if (!text) return;
   askInput.value = '';
-  askWiki(question);
+  if (job) sendToJob({ text });
+  else if (askMode === 'ask') askWiki(text);
+  else startJob({ type: 'change', instruction: text }, text);
 });
 
 askInput.addEventListener('keydown', (e) => {
@@ -2503,10 +2676,101 @@ askInput.addEventListener('keydown', (e) => {
   if (!askRun) document.getElementById('askForm').requestSubmit();
 });
 
+document.getElementById('askModes').addEventListener('click', (e) => {
+  const button = e.target.closest('[data-mode]');
+  if (!button) return;
+  askMode = button.dataset.mode;
+  renderAsk();
+  askInput.focus();
+});
+
 document.getElementById('askMessages').addEventListener('click', (e) => {
-  const copy = e.target.closest('[data-copy]');
-  if (copy) return copyToClipboard(askMessages[Number(copy.dataset.copy)].text, 'Answer copied');
-  handleLinkClick(e);
+  const button = e.target.closest('button, input');
+  if (!button) return handleLinkClick(e);
+  const { copy, save, change, viewChange } = button.dataset;
+  if (copy) copyToClipboard(askMessages[Number(copy)].text, 'Answer copied');
+  else if (save) startJob({ type: 'save', question: askMessages[Number(save)].question, answer: askMessages[Number(save)].text }, 'Save this answer in the wiki');
+  else if (change) {
+    const { path } = job.changes[Number(change)];
+    if (button.checked) rejected.delete(path); else rejected.add(path);
+    renderAsk();
+  } else if (viewChange) showChange(Number(viewChange));
+  else if (button.dataset.job === 'approve') sendToJob({ approve: true });
+  else if (button.dataset.job === 'apply') applyJob();
+  else if (button.dataset.job === 'discard') discardJob();
+});
+
+// --- One proposed change ---
+
+const changeModal = document.getElementById('changeModal');
+let changeIndex = 0;
+let changeView = 'diff';
+
+function showChange(index) {
+  changeIndex = index;
+  const change = job.changes[index];
+  document.getElementById('changeTitle').innerText = `${index + 1}/${job.changes.length} · ${change.path}`;
+  changeModal.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === changeView));
+  const body = document.getElementById('changeBody');
+  if (changeView === 'result') {
+    body.innerHTML = change.kind === 'delete' ? '<p class="p-5 text-gray-400">This page is deleted.</p>'
+      : `<div class="prose max-w-[780px] mx-auto px-8 py-6">${withoutWebImages(renderMarkdown(change.after))}</div>`;
+    loadImages(body, change.path);
+  } else {
+    body.innerHTML = `<div class="diff">${diffHtml(WikiCore.diffLines(change.before, change.after))}</div>`;
+  }
+  body.scrollTop = 0;
+  changeModal.classList.remove('hidden');
+}
+
+// Not accepted yet: an image from the web could send out what the AI has read.
+function withoutWebImages(html) {
+  const template = document.createElement('template'); // Loads nothing
+  template.innerHTML = html;
+  template.content.querySelectorAll('img[src]').forEach((img) => {
+    const el = document.createElement('span');
+    el.className = 'image-missing';
+    el.textContent = `Image from the web: ${img.getAttribute('src')}`;
+    img.replaceWith(el);
+  });
+  return template.innerHTML;
+}
+
+function addsWebImage(change) {
+  return WikiCore.diffLines(change.before, change.after)
+    .some(l => l.type === 'add' && /!\[[^\]]*\]\(\s*<?(https?:|\/\/)|<img\b[^>]*\bsrc\s*=\s*["']?(https?:|\/\/)|!?\[[^\]]+\]:\s*<?https?:/i.test(l.text));
+}
+
+// Unchanged stretches are folded, leaving some lines around each change.
+function diffHtml(lines) {
+  const CONTEXT = 3;
+  const near = new Array(lines.length).fill(false);
+  lines.forEach((line, i) => {
+    if (line.type !== 'same') near.fill(true, Math.max(0, i - CONTEXT), i + CONTEXT + 1);
+  });
+  let html = '';
+  for (let i = 0; i < lines.length; i++) {
+    if (near[i]) { html += `<div class="diff-line diff-${lines[i].type}">${escapeHtml(lines[i].text)}</div>`; continue; }
+    const from = i;
+    while (i + 1 < lines.length && !near[i + 1]) i++;
+    html += `<div class="diff-gap">${i - from + 1} unchanged line(s)</div>`;
+  }
+  return html;
+}
+
+function stepChange(step) {
+  if (job) showChange((changeIndex + step + job.changes.length) % job.changes.length);
+}
+
+function closeChange() {
+  changeModal.classList.add('hidden');
+}
+
+changeModal.addEventListener('click', (e) => {
+  const view = e.target.closest('[data-view]');
+  if (!view) return;
+  changeView = view.dataset.view;
+  showChange(changeIndex);
 });
 
 
@@ -2616,7 +2880,7 @@ window.addEventListener('DOMContentLoaded', async () => {
    document.getElementById('fileList').innerHTML = '';
    initEditor();
    setViewMode(prefs.get('viewMode', 'live'));
-   checkBridge();
+   checkBridge().then(() => { if (job) toggleAsk(true); }); // A change left open
    await checkRecentFolder();
    watchDisk();
 });
@@ -2681,6 +2945,7 @@ document.addEventListener('keydown', function (e) {
     hideHoverCard();
     closeLintModal();
     closeInbox();
+    closeChange();
     return;
   }
   if (!mod) return;

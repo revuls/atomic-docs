@@ -5,7 +5,7 @@ title: Way of working
 summary: How people and LLMs collaborate on this wiki: roles, the loop (capture, ingest, query, file back, lint), cadence, conventions and ready-to-use prompts.
 tags: [process, wiki]
 sources: []
-updated: 2026-12-02
+updated: 2026-12-03
 ---
 
 # Way of working
@@ -28,7 +28,8 @@ Everything starts at [[index]]: the catalog of every page, grouped by type.
 1. **Capture** — drop the source on the app window, or copy it to `raw/` (PDF, clipped article, meeting notes). Name it
    `YYYY-MM-DD-topic.ext` and use subfolders if you like (`raw/articles/`, `raw/meetings/`).
    It stays in *Sources* until step 2.
-2. **Ingest** — ask the agent to ingest it: *Sources → Copy prompt*, or the one below. Review what it proposes before it
+2. **Ingest** — ask the agent to ingest it: *Sources → Ingest* if the app has AI, *Copy prompt*
+   for your own agent, or the one below. Review what it proposes before it
    writes. One source at a time gives the best quality.
 3. **Query** — ask questions. The agent reads `wiki/index.md` first, drills into the relevant
    pages (then search, links and sources when needed) and cites them as `[[id]]`.

@@ -102,3 +102,11 @@ test('pending sources are those no page cites', () => {
   assert.match(W.ingestPrompt(['raw/b.md']), /^Ingest raw\/b\.md following/);
   assert.match(W.ingestPrompt(['raw/b.md', 'raw/talks/c.pdf']), /- raw\/b\.md\n- raw\/talks\/c\.pdf/);
 });
+
+test('diffLines finds what changed', () => {
+  const show = (a, b) => W.diffLines(a, b).map(l => ({ same: ' ', add: '+', del: '-' })[l.type] + l.text).join('\n');
+  assert.equal(show('a\nb\nc\nd\n', 'a\nx\nc\nd\ne\n'), ' a\n-b\n+x\n c\n d\n+e');
+  assert.equal(show('', 'a\nb'), '+a\n+b');
+  assert.equal(show('a\r\nb\r\n', 'a\nb\n'), ' a\n b');
+  assert.equal(show('a\na\n', 'a\n'), ' a\n-a');
+});

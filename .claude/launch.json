@@ -12,7 +12,7 @@
       "port": 8791
     },
     {
-      "name": "atomic-docs-copilot",
+      "name": "atomic-docs-ai",
       "runtimeExecutable": "node",
       "runtimeArgs": [
         "wiki.mjs",

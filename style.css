@@ -571,6 +571,13 @@
   overflow-wrap: anywhere;
 }
 
+.ask-answer td,
+.ask-answer th {
+  overflow-wrap: break-word;
+  padding: 0.3rem 0.4rem;
+  font-size: 0.8rem;
+}
+
 .ask-answer h1,
 .ask-answer h2,
 .ask-answer h3 {
@@ -584,4 +591,50 @@
 .ask-answer ul,
 .ask-answer ol {
   margin-bottom: 0.6rem;
+}
+
+/* Differences proposed by the AI */
+.diff {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  padding: 0.5rem 0;
+}
+
+.diff-line {
+  padding: 0 0.75rem 0 1.75rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  position: relative;
+  min-height: 1.6em;
+  color: #9ca3af;
+}
+
+.diff-line::before {
+  position: absolute;
+  left: 0.75rem;
+}
+
+.diff-add {
+  background: rgba(34, 197, 94, 0.15);
+  color: #bbf7d0;
+}
+
+.diff-add::before {
+  content: '+';
+}
+
+.diff-del {
+  background: rgba(239, 68, 68, 0.15);
+  color: #fecaca;
+}
+
+.diff-del::before {
+  content: '-';
+}
+
+.diff-gap {
+  padding: 0.15rem 0.75rem;
+  color: #6b7280;
+  background: #1f2937;
 }

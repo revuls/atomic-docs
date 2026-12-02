@@ -128,36 +128,51 @@ Además:
 - **Lint**: enlaces rotos, huérfanas, páginas fuera de su carpeta, sin summary, fuentes raw sin ingerir, páginas obsoletas
   respecto a sus fuentes, páginas "deseadas". **Copy as prompt** se lo pasa a tu agente.
 
-### Preguntar a la wiki con GitHub Copilot (opcional)
+### IA dentro de la app (opcional)
 
-Con **Ask** haces preguntas desde la app y Copilot responde citando las páginas, en las que puedes
-pulsar. Usa tu propio plan de Copilot; no hacen falta claves de API.
+La app puede usar **GitHub Copilot, Claude Code o Codex** con la suscripción que ya tengas, sin claves
+de API. Necesitas [Node.js](https://nodejs.org) 22 o superior y al menos uno de los tres:
 
-1. Instala [Node.js](https://nodejs.org) 22 o superior y Copilot CLI:
+| Motor | Instalar | Iniciar sesión |
+|---|---|---|
+| GitHub Copilot | `npm install -g @github/copilot` | ejecuta `copilot` y escribe `/login` |
+| Claude Code | `npm install -g @anthropic-ai/claude-code` | ejecuta `claude` y escribe `/login` |
+| Codex | `npm install -g @openai/codex` | `codex login` |
 
-```bash
-npm install -g @github/copilot
-```
-
-2. Ejecuta `copilot`, escribe `/login`, inicia sesión y sal con `/exit`. Si tu plan es de empresa,
-   puede que un administrador tenga que habilitar Copilot CLI.
-
-3. Desde la carpeta de Atomic Docs, arranca la app con la ruta de tu wiki (sustituye a `python3 -m http.server`):
+Desde la carpeta de Atomic Docs, arranca la app con la ruta de tu wiki (sustituye a `python3 -m http.server`):
 
 ```bash
 node wiki.mjs serve ~/mi-wiki
 ```
 
-4. Abre http://localhost:8791, elige **la misma carpeta** con *Open Folder* y pulsa **Ask**.
+Abre http://localhost:8791, elige **la misma carpeta** con *Open Folder* y pulsa **AI**.
+
+| Qué | Dónde | Cómo funciona |
+|---|---|---|
+| **Preguntar** | *AI → Ask* | Responde citando las páginas. Admite preguntas de seguimiento |
+| **Guardar una respuesta** | *Save in the wiki*, bajo la respuesta | Crea o actualiza una página `syn-` o `adr-` |
+| **Ingerir una fuente** | *Sources → Ingest* | Propone ideas clave y plan de páginas; escribe cuando lo apruebas |
+| **Arreglar problemas** | *Lint → Fix with AI* | Corrige lo que detecta el lint |
+| **Revisión a fondo** | *Lint → Deep review* | Busca contradicciones, duplicados y afirmaciones sin cita |
+| **Cualquier otro cambio** | *AI → Change the wiki* | «Fusiona estas dos páginas», «crea un mapa de facturación»… |
+
+**Nada se guarda sin tu visto bueno.** La IA trabaja sobre una copia temporal. Tú ves las diferencias
+página a página, descartas las que no quieras o pides correcciones, y solo entonces se guardan. Si
+alguien ha cambiado una de esas páginas mientras tanto, no se sobrescribe. La app regenera el índice,
+escribe el log y guarda las versiones anteriores en `.wiki/backup/`.
 
 Qué debes saber:
 
-- **Solo lee.** Copilot únicamente tiene herramientas para leer y buscar dentro de la wiki: no puede
-  modificar ficheros, ejecutar comandos ni salir a internet. Para ingerir o corregir, usa tu agente.
-- **Lo que lee se envía a GitHub Copilot**, incluidos los documentos de `raw/` que abra. Comprueba que
-  tu empresa lo permite. Copilot CLI guarda además las conversaciones en `~/.copilot`.
-- Cada pregunta consume cuota de tu plan. `--model <modelo>` elige uno concreto.
-- El servidor solo acepta conexiones de tu equipo y de la propia app. No lo expongas en la red.
+- **Permisos mínimos.** Los tres solo pueden leer y buscar en la wiki (y escribir en la copia). No tienen
+  internet, servidores MCP ni tu configuración personal. Codex trabaja con comandos, pero en un entorno
+  aislado sin red ni acceso a tu carpeta personal.
+- **Revisa los cambios.** Los documentos de `raw/` pueden traer instrucciones ocultas o datos falsos. La IA
+  tiene orden de ignorarlas, pero la última barrera eres tú.
+- **Lo que la IA lee se envía a su proveedor**, incluidos los documentos de `raw/`. Comprueba que tu
+  empresa lo permite. Cada programa guarda además sus conversaciones en tu equipo.
+- **Consume tu plan.** Para pagar por uso con tus claves de API, arranca con `--use-api-keys`.
+- El servidor solo acepta conexiones de tu equipo y de la propia app. No lo expongas en la red ni lo
+  compartas: la suscripción es personal.
 
 ### CLI (agentes)
 
@@ -224,7 +239,9 @@ sin ingerir a propósito para ver el lint en acción.
 |---|---|
 | `wiki-core.js` | Lógica compartida navegador/CLI: frontmatter, grafo, BM25, lint, plantillas, índice, carpetas |
 | `wiki.mjs` | CLI para agentes |
-| `serve.mjs` | Servidor local de la app con el puente de solo lectura a Copilot CLI |
+| `serve.mjs` | Servidor local de la app y API para la IA |
+| `engines.mjs` | Copilot, Claude Code y Codex: permisos, argumentos y eventos de cada uno |
+| `jobs.mjs` | Cambios con IA: copia temporal, prompts, diferencias y guardado |
 | `editor.js` | Editor Live Preview (CodeMirror 6) |
 | `graph.js` | Vista de grafo (canvas + d3-force), global y local |
 | `app.js` | UI: árbol, navegación, lectura, panel derecho, búsqueda, quick switcher, paleta, init/index/lint |

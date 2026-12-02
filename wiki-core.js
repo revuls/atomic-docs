@@ -43,7 +43,8 @@
   const LEGACY_HOME_ID = 'moc-home'; // Entry point of older wikis, replaced by index.md
 
   function today() {
-    return new Date().toISOString().slice(0, 10);
+    const d = new Date(); // The person's day, not the one in UTC
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   }
 
   function slugify(text) {
@@ -645,6 +646,40 @@ ${found}Question:
 ${question}`;
   }
 
+  // Line differences between two texts: [{ type: 'same' | 'add' | 'del', text }].
+  function diffLines(before, after) {
+    const split = (text) => (text ? text.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n') : []);
+    const a = split(before);
+    const b = split(after);
+    let start = 0;
+    while (start < a.length && start < b.length && a[start] === b[start]) start++;
+    let end = 0;
+    while (end < a.length - start && end < b.length - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+    const x = a.slice(start, a.length - end);
+    const y = b.slice(start, b.length - end);
+    const out = a.slice(0, start).map(text => ({ type: 'same', text }));
+
+    if (x.length * y.length > 4e6) { // Too big to compare line by line
+      out.push(...x.map(text => ({ type: 'del', text })), ...y.map(text => ({ type: 'add', text })));
+    } else {
+      const w = y.length + 1;
+      const lcs = new Uint32Array((x.length + 1) * w);
+      for (let i = x.length - 1; i >= 0; i--) {
+        for (let j = y.length - 1; j >= 0; j--) {
+          lcs[i * w + j] = x[i] === y[j] ? lcs[(i + 1) * w + j + 1] + 1 : Math.max(lcs[(i + 1) * w + j], lcs[i * w + j + 1]);
+        }
+      }
+      let i = 0, j = 0;
+      while (i < x.length || j < y.length) {
+        if (i < x.length && j < y.length && x[i] === y[j]) { out.push({ type: 'same', text: x[i] }); i++; j++; }
+        else if (j >= y.length || (i < x.length && lcs[(i + 1) * w + j] >= lcs[i * w + j + 1])) out.push({ type: 'del', text: x[i++] });
+        else out.push({ type: 'add', text: y[j++] });
+      }
+    }
+    out.push(...a.slice(a.length - end).map(text => ({ type: 'same', text })));
+    return out;
+  }
+
   function lintToMarkdown(issues) {
     if (!issues.length) return 'Wiki lint: no issues found.';
     const lines = ['# Wiki lint report', '', `${issues.length} issues. Fix them following AGENTS.md, then rebuild the index.`, ''];
@@ -867,7 +902,8 @@ Everything starts at [[index]]: the catalog of every page, grouped by type.
 1. **Capture** — drop the source on the app window, or copy it to \`raw/\` (PDF, clipped article, meeting notes). Name it
    \`YYYY-MM-DD-topic.ext\` and use subfolders if you like (\`raw/articles/\`, \`raw/meetings/\`).
    It stays in *Sources* until step 2.
-2. **Ingest** — ask the agent to ingest it: *Sources → Copy prompt*, or the one below. Review what it proposes before it
+2. **Ingest** — ask the agent to ingest it: *Sources → Ingest* if the app has AI, *Copy prompt*
+   for your own agent, or the one below. Review what it proposes before it
    writes. One source at a time gives the best quality.
 3. **Query** — ask questions. The agent reads \`wiki/index.md\` first, drills into the relevant
    pages (then search, links and sources when needed) and cites them as \`[[id]]\`.
@@ -1297,7 +1333,7 @@ Operations: \`ingest\`, \`query\`, \`lint\`, \`refactor\` (merge, split, rename,
 `;
 
   return {
-    IMAGE_RE, resolveFile, parseImageAlt, isFileEmbed, pendingSources, ingestPrompt, askPrompt,
+    IMAGE_RE, resolveFile, parseImageAlt, isFileEmbed, pendingSources, ingestPrompt, askPrompt, diffLines,
     syncState, sameText, isSafeUrl, GIT_FILES,
     planOrganize, organizeNotes, typeDir, pagePath, WAY_OF_WORKING_ID,
     TYPES, META_IDS, WIKI_DIR, RAW_DIR, BIN_DIR, GRAPH_PATH,

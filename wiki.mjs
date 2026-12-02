@@ -34,9 +34,9 @@ Usage: node wiki.mjs <command> [args] [--root DIR]
   lint [--json]                 Health check (exit code 1 if there are errors)
   log <op> <title> [--note TEXT ...]
                                 Append an entry to wiki/log.md
-  serve [dir] [--port N] [--model M] [--copilot-bin PATH]
-                                Open the app at http://localhost:8791 with questions answered by your
-                                GitHub Copilot CLI, read-only (run it from the Atomic Docs folder)
+  serve [dir] [--port N] [--copilot-bin PATH] [--claude-bin PATH] [--codex-bin PATH] [--use-api-keys]
+                                Open the app at http://localhost:8791 with AI: your GitHub Copilot,
+                                Claude Code or Codex (run it from the Atomic Docs folder)
   stats                         Page counts, tokens and health summary
 `;
 
@@ -45,7 +45,7 @@ Usage: node wiki.mjs <command> [args] [--root DIR]
 function parseArgs(argv) {
   const positional = [];
   const flags = { note: [] };
-  const BOOLEAN = new Set(['json', 'upgrade', 'help', 'dry-run']);
+  const BOOLEAN = new Set(['json', 'upgrade', 'help', 'dry-run', 'use-api-keys']);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith('--')) {
@@ -357,7 +357,12 @@ const commands = {
     const port = Number(flags.port) || 8791;
     const text = (value) => (typeof value === 'string' ? value : undefined);
     const { serve } = await import('./serve.mjs');
-    serve({ root: fs.realpathSync(target), load, port, model: text(flags.model), copilotBin: text(flags['copilot-bin']) });
+    await serve({
+      wiki: { root: fs.realpathSync(target), load, writeIndex, appendLog },
+      port,
+      bins: { copilot: text(flags['copilot-bin']), claude: text(flags['claude-bin']), codex: text(flags['codex-bin']) },
+      useApiKeys: !!flags['use-api-keys'],
+    });
   },
 
   stats(root) {

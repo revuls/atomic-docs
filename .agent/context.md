@@ -24,10 +24,11 @@ El sistema implementa el patrón LLM Wiki (ver `README.md`).
 - **Carpetas**: cada página va en `wiki/<TYPES[type].dir>/`, con subcarpetas de tema opcionales. `planOrganize()` calcula los movimientos sin escribir; la CLI (`organize`) y la app (`applyOrganize()`) los aplican. Lint avisa con `misplaced`.
 - **Wiki ops**: `initWiki()`, `updateSchema()`, `organizePages()`, `rebuildIndex()`, `openLintModal()`, `copySearchContext()`.
 
-## Preguntar con Copilot
-- `serve.mjs` sirve la app (lista blanca de ficheros, CSP) y expone `GET /api/status` y `POST /api/ask` (NDJSON: `tool`, `start`, `delta`, `done`, `error`). Solo acepta su propio Host y Origin.
-- `copilotArgs()` limita a Copilot a `view`, `grep` y `glob` dentro de la wiki. No añadir permisos de escritura, shell o red sin rediseñar la seguridad: `raw/` contiene texto de terceros. Sin shell al lanzar procesos.
-- UI en `app.js`, sección 11.6. Si `/api/status` no existe (servidor estático), el botón **Ask** no aparece y todo lo demás funciona igual. Las respuestas se muestran sin imágenes (`sanitizeHtml(..., { images: false })`).
+## IA dentro de la app
+- `serve.mjs`: sirve la app (lista blanca de ficheros, CSP) y la API: `GET /api/status` y `POST /api/{ask, job/start, job/message, job/apply, job/discard}`. Solo acepta su propio Host y Origin. Los turnos de IA responden en NDJSON (`tool`, `start`, `delta`, `done`, `error`) y hay uno a la vez.
+- `engines.mjs`: un motor = `invocation()` (argumentos con permisos mínimos) + `events()` (traduce su JSON). Se lanzan sin shell y sin claves de API. Al añadir o actualizar uno, comprobar con el programa real que no puede leer ni escribir fuera de la carpeta, ejecutar comandos ni usar la red.
+- `jobs.mjs`: la IA nunca escribe en la wiki real. `Job` copia `wiki/`, `raw/` y `AGENTS.md` a una carpeta temporal, calcula los cambios (solo páginas `.md` de `wiki/`, nunca `index.md` ni `log.md`) y `apply()` guarda los aceptados si el original no ha cambiado (todo o nada). Una página vaciada es un borrado. Fases: `plan` (solo ingest) → `review`.
+- UI en `app.js`, sección 11.6. Con un servidor estático `/api/status` no existe: no se muestra nada de IA y el resto funciona igual. Las respuestas se muestran sin imágenes y las propuestas sin imágenes de la web.
 
 ## Consideraciones de Diseño
 - Nada se carga de otros servidores: librerías, iconos y `tailwind.css` (generado) están en `vendor/`.

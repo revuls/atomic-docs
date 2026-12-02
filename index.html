@@ -47,8 +47,8 @@
       </button>
       <button id="askBtn" onclick="toggleAsk()"
         class="hidden bg-gray-700 hover:bg-gray-600 text-gray-200 px-3 py-1.5 rounded text-sm border border-gray-600 transition flex items-center gap-2"
-        title="Ask the wiki with GitHub Copilot">
-        <i class="fa-solid fa-comments"></i> Ask
+        title="Ask the wiki, or have the AI change it">
+        <i class="fa-solid fa-comments"></i> AI
       </button>
       <button id="graphBtn" onclick="toggleGraphView()" disabled
         class="bg-gray-700 hover:bg-gray-600 disabled:opacity-40 disabled:cursor-not-allowed text-gray-200 px-3 py-1.5 rounded text-sm border border-gray-600 transition flex items-center gap-2"
@@ -240,10 +240,12 @@
       </div>
     </aside>
 
-    <!-- Ask the wiki (only when the app is started with `wiki.mjs serve`) -->
-    <aside id="askPanel" class="hidden w-96 bg-gray-800 border-l border-gray-700 flex flex-col flex-shrink-0">
-      <div class="h-10 px-3 border-b border-gray-700 flex items-center justify-between flex-shrink-0">
-        <span class="text-sm font-semibold text-gray-200"><i class="fa-solid fa-comments text-blue-400 mr-2"></i>Ask the wiki</span>
+    <!-- AI panel (only when the app is started with `wiki.mjs serve`) -->
+    <aside id="askPanel" class="hidden w-[26rem] max-w-[50vw] bg-gray-800 border-l border-gray-700 flex flex-col flex-shrink-0">
+      <div class="h-10 px-3 border-b border-gray-700 flex items-center justify-between gap-3 flex-shrink-0">
+        <select id="askEngine" title="AI engine" class="min-w-0 bg-gray-900 border border-gray-600 text-gray-200 text-xs rounded px-2 py-1 focus:border-blue-500 focus:outline-none"></select>
+        <input id="askModel" type="text" placeholder="Default model" title="Model (optional): a name your engine knows" spellcheck="false" autocomplete="off"
+          class="flex-1 min-w-0 bg-gray-900 border border-gray-600 text-gray-200 text-xs rounded px-2 py-1 focus:border-blue-500 focus:outline-none">
         <div class="flex items-center gap-3 text-gray-400 text-sm">
           <button onclick="newConversation()" class="hover:text-blue-400" title="New conversation"><i class="fa-solid fa-plus"></i></button>
           <button onclick="toggleAsk(false)" class="hover:text-white" title="Close"><i class="fa-solid fa-xmark"></i></button>
@@ -251,10 +253,14 @@
       </div>
       <div id="askMessages" class="flex-1 overflow-y-auto p-3 space-y-4 text-sm" aria-live="polite"></div>
       <form id="askForm" class="p-3 border-t border-gray-700 flex-shrink-0">
-        <textarea id="askInput" rows="3" maxlength="8000" placeholder="Ask a question…"
+        <div id="askModes" class="flex gap-1 mb-2 text-xs bg-gray-900 rounded p-1 border border-gray-700">
+          <button type="button" data-mode="ask" class="view-mode-btn flex-1">Ask</button>
+          <button type="button" data-mode="change" class="view-mode-btn flex-1">Change the wiki</button>
+        </div>
+        <textarea id="askInput" rows="3" maxlength="8000"
           class="w-full bg-gray-900 border border-gray-600 text-gray-200 text-sm p-2 rounded focus:border-blue-500 focus:outline-none"></textarea>
         <div class="flex items-center justify-between gap-3 mt-2">
-          <span class="text-[11px] text-gray-500 leading-snug">Copilot reads this wiki and cannot change it. It uses your Copilot plan.</span>
+          <span id="askNote" class="text-[11px] text-gray-500 leading-snug"></span>
           <button type="submit" id="askSend" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-1.5 rounded text-sm font-semibold flex-shrink-0">Ask</button>
         </div>
       </form>
@@ -318,6 +324,9 @@
       <div id="lintList" class="flex-1 overflow-y-auto space-y-1 text-sm"></div>
       <div class="flex justify-between items-center gap-3 mt-4 pt-4 border-t border-gray-700">
         <span class="text-xs text-gray-500">Hand the report to your agent: it knows how to fix each issue from AGENTS.md.</span>
+        <button onclick="startLintJob('review')" data-needs-ai class="hidden bg-gray-700 hover:bg-gray-600 text-gray-200 px-4 py-2 rounded text-sm flex-shrink-0"
+          title="Look for contradictions, duplicates, uncited claims and vague summaries">Deep review</button>
+        <button onclick="startLintJob('lint')" data-needs-ai class="hidden bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded text-sm font-semibold flex-shrink-0">Fix with AI</button>
         <button onclick="copyLintPrompt()"
           class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded text-sm font-semibold flex items-center gap-2 flex-shrink-0">
           <i class="fa-solid fa-copy"></i> Copy as prompt</button>
@@ -343,6 +352,25 @@
           <i class="fa-solid fa-copy"></i> Copy prompt for all</button>
       </div>
       <input type="file" id="sourceInput" multiple class="hidden">
+    </div>
+  </div>
+
+  <!-- Modal: one change proposed by the AI -->
+  <div id="changeModal" class="fixed inset-0 bg-black bg-opacity-70 hidden flex items-center justify-center z-50">
+    <div class="bg-gray-800 rounded-lg shadow-xl w-[60rem] max-w-full h-[85vh] border border-gray-700 p-5 flex flex-col">
+      <div class="flex items-center justify-between gap-4 mb-3">
+        <h2 id="changeTitle" class="font-mono text-sm text-blue-300 truncate"></h2>
+        <div class="flex items-center gap-3 flex-shrink-0 text-gray-400">
+          <div class="flex gap-1 text-xs bg-gray-900 rounded p-1 border border-gray-700">
+            <button data-view="diff" class="view-mode-btn">Changes</button>
+            <button data-view="result" class="view-mode-btn">Result</button>
+          </div>
+          <button onclick="stepChange(-1)" class="hover:text-white" title="Previous change"><i class="fa-solid fa-arrow-left"></i></button>
+          <button onclick="stepChange(1)" class="hover:text-white" title="Next change"><i class="fa-solid fa-arrow-right"></i></button>
+          <button onclick="closeChange()" class="hover:text-white" title="Close"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+      </div>
+      <div id="changeBody" class="flex-1 overflow-auto bg-gray-900 border border-gray-700 rounded"></div>
     </div>
   </div>
 
