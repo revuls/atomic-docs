@@ -25,10 +25,10 @@ Everything starts at [[index]]: the catalog of every page, grouped by type.
 
 ## The loop
 
-1. **Capture** — drop the source in `raw/` (PDF, clipped article, meeting notes). Name it
+1. **Capture** — drop the source on the app window, or copy it to `raw/` (PDF, clipped article, meeting notes). Name it
    `YYYY-MM-DD-topic.ext` and use subfolders if you like (`raw/articles/`, `raw/meetings/`).
-   Lint shows it as *not ingested* until step 2.
-2. **Ingest** — ask the agent to ingest it (prompt below). Review what it proposes before it
+   It stays in *Sources* until step 2.
+2. **Ingest** — ask the agent to ingest it: *Sources → Copy prompt*, or the one below. Review what it proposes before it
    writes. One source at a time gives the best quality.
 3. **Query** — ask questions. The agent reads `wiki/index.md` first, drills into the relevant
    pages (then search, links and sources when needed) and cites them as `[[id]]`.

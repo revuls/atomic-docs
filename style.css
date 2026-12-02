@@ -541,3 +541,26 @@
 }
 
 .cm-fm-line { color: #a5b4fc; background: #161e2e; }
+
+/* Images inside pages */
+.prose img,
+.cm-image img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 0.375rem;
+}
+
+.cm-image {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: bottom;
+}
+
+.image-missing {
+  display: inline-block;
+  padding: 0.25rem 0.5rem;
+  border: 1px dashed #6b7280;
+  border-radius: 0.375rem;
+  color: #9ca3af;
+  font-size: 0.8em;
+}

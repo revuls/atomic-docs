@@ -24,7 +24,7 @@ Entry point of the wiki: every page, grouped by type. New here? Read [[gde-way-o
 ## Guides — `wiki/guides/`
 
 - [[gde-ingest-a-source]] — Pasos para convertir un documento de raw/ en una página src- y actualizar los conceptos y entidades afectados. · flujo, ingest · 1 source · 2026-12-02 · 236 tkn
-- [[gde-way-of-working]] — How people and LLMs collaborate on this wiki: roles, the loop (capture, ingest, query, file back, lint), cadence, conventions and ready-to-use prompts. · process, wiki · 2026-12-02 · 1375 tkn
+- [[gde-way-of-working]] — How people and LLMs collaborate on this wiki: roles, the loop (capture, ingest, query, file back, lint), cadence, conventions and ready-to-use prompts. · process, wiki · 2026-12-02 · 1387 tkn
 
 ## Decisions — `wiki/decisions/`
 

@@ -95,6 +95,8 @@ invoices are generated monthly from usage records, and how failed payments are r
   > [[src-a]] says 30 days; [[src-b]] (newer) says 14 days.
   ```
 
+- Show images from `raw/assets/` with a relative path, `![What it shows](../../raw/assets/x.png)`,
+  or with `![[x.png]]`.
 - Quote sparingly (a sentence or two) and summarise in your own words. Never paste a whole
   source into the wiki: that is what `raw/` is for.
 

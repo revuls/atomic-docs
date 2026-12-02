@@ -72,3 +72,33 @@ test('planOrganize retires moc-home only when it is just a list of maps', () => 
   assert.equal(custom.retired, null);
   assert.equal(custom.files[0].to, 'wiki/maps/moc-home.md');
 });
+
+test('resolveFile finds images however the page refers to them', () => {
+  const files = new Set(['raw/assets/my photo.png', 'raw/assets/a.png', 'wiki/concepts/a.png', '.git/hidden.png', 'index.md']);
+  const from = 'wiki/concepts/con-x.md';
+  const find = (url) => W.resolveFile(url, from, files);
+  assert.equal(find('../../raw/assets/my%20photo.png'), 'raw/assets/my photo.png');
+  assert.equal(find('raw/assets/a.png'), 'raw/assets/a.png');
+  assert.equal(find('/raw/assets/a.png'), 'raw/assets/a.png');
+  assert.equal(find('a.png'), 'wiki/concepts/a.png', 'next to the page first');
+  assert.equal(find('My Photo.png'), 'raw/assets/my photo.png', 'by name, like Obsidian');
+  for (const url of ['https://x.y/a.png', '//x.y/a.png', 'nope.png', 'hidden.png', '../../../../etc/passwd', '']) assert.equal(find(url), null, url);
+});
+
+test('image embeds are not links to pages', () => {
+  const links = W.extractLinks('![[photo.png|300]] ![[con-a]] [[con-b]]').map(l => l.target);
+  assert.deepEqual(links, ['con-a', 'con-b']);
+  assert.deepEqual(W.parseImageAlt('A cat|300'), { alt: 'A cat', width: 300 });
+  assert.deepEqual(W.parseImageAlt('300'), { alt: '', width: 300 });
+  assert.deepEqual(W.parseImageAlt('A cat'), { alt: 'A cat', width: null });
+});
+
+test('pending sources are those no page cites', () => {
+  const graph = W.buildGraph([
+    { path: 'raw/a.md', content: '' }, { path: 'raw/b.md', content: '' },
+    { path: 'wiki/sources/src-a.md', content: page('source', '', 'raw: raw/a.md\n') },
+  ], ['raw/talks/c.pdf']);
+  assert.deepEqual(W.pendingSources(graph), ['raw/b.md', 'raw/talks/c.pdf']);
+  assert.match(W.ingestPrompt(['raw/b.md']), /^Ingest raw\/b\.md following/);
+  assert.match(W.ingestPrompt(['raw/b.md', 'raw/talks/c.pdf']), /- raw\/b\.md\n- raw\/talks\/c\.pdf/);
+});

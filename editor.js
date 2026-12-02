@@ -40,15 +40,20 @@
 
   // [[target]], [[target|alias]], [[target#heading]]
   const WikiLink = {
-    defineNodes: ['WikiLink'],
+    defineNodes: ['WikiLink', 'FileEmbed'],
     parseInline: [{
       name: 'WikiLink',
       before: 'Link',
       parse(cx, next, pos) {
-        if (next !== 91 || cx.char(pos + 1) !== 91) return -1;
+        const embed = next === 33 && cx.char(pos + 1) === 91; // ![[photo.png]]
+        if (embed) pos++;
+        if ((next !== 91 && !embed) || cx.char(pos + 1) !== 91) return -1;
         const rest = cx.slice(pos + 2, cx.end);
         const close = rest.indexOf(']]');
         if (close <= 0 || /[\[\]\n]/.test(rest.slice(0, close))) return -1;
+        if (embed && WikiCore.isFileEmbed(rest.slice(0, close))) {
+          return cx.addElement(cx.elt('FileEmbed', pos - 1, pos + close + 4));
+        }
         return cx.addElement(cx.elt('WikiLink', pos, pos + close + 4));
       },
     }],
@@ -121,6 +126,22 @@
         el.className = 'wikilink' + (this.exists ? '' : ' broken');
         el.dataset.target = this.target;
         el.textContent = this.label;
+        return el;
+      }
+      ignoreEvent() { return false; }
+    }
+
+    // `key` is the file the image points to, so it is drawn again if that changes.
+    class ImageWidget extends WidgetType {
+      constructor(src, alt, key) { super(); Object.assign(this, { src, alt, key }); }
+      eq(o) { return o.src === this.src && o.alt === this.alt && o.key === this.key; }
+      toDOM(view) {
+        const el = document.createElement('span');
+        el.className = 'cm-image';
+        const img = document.createElement('img');
+        img.addEventListener('load', () => view.requestMeasure());
+        el.appendChild(img);
+        opts.showImage(img, this.src, this.alt);
         return el;
       }
       ignoreEvent() { return false; }
@@ -221,6 +242,26 @@
             } else {
               const label = link.alias || (link.heading ? `${link.target} › ${link.heading}` : link.target);
               decos.push(Decoration.replace({ widget: new LinkWidget(link.target, label, exists) }).range(from, to));
+            }
+            return false;
+          }
+
+          if (name === 'FileEmbed') {
+            const [target, ...alias] = state.sliceDoc(from + 3, to - 2).split('|');
+            const src = target.split('#')[0].trim();
+            if (!touches(from, to) && WikiCore.IMAGE_RE.test(src)) {
+              decos.push(Decoration.replace({ widget: new ImageWidget(src, alias.join('|').trim(), opts.imageKey(src)) }).range(from, to));
+            }
+            return false;
+          }
+
+          if (name === 'Image') {
+            const urlNode = node.node.getChild('URL');
+            const marks = node.node.getChildren('LinkMark');
+            if (!touches(from, to) && urlNode && marks.length >= 2) {
+              const src = state.sliceDoc(urlNode.from, urlNode.to).replace(/^<|>$/g, '');
+              const alt = state.sliceDoc(marks[0].to, marks[1].from);
+              decos.push(Decoration.replace({ widget: new ImageWidget(src, alt, opts.imageKey(src)) }).range(from, to));
             }
             return false;
           }

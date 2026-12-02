@@ -94,6 +94,7 @@ python3 -m http.server 8791
 
 Abre http://localhost:8791 en Chrome/Edge (usa la File System Access API) → **Open Folder** →
 **Init Wiki**. Servirla por http permite que *Init Wiki* copie también la CLI a `.wiki/bin/`.
+La app no carga nada de otros servidores: funciona sin internet y en redes con filtros.
 
 El editor se comporta como Obsidian:
 
@@ -108,6 +109,7 @@ El editor se comporta como Obsidian:
 | **Command palette** | `⌘/Ctrl+P` |
 | **Graph view** | `⌘/Ctrl+G`: nodos coloreados por tipo, tamaño por conexiones; hover resalta vecinos, clic abre, filtros por texto/tag/tipo, huérfanas y páginas que faltan |
 | **Panel derecho** | Backlinks, enlaces salientes, **menciones sin enlazar** (botón *Link*), Outline y **grafo local** (profundidad 1–3) |
+| **Imágenes** | `![Texto](../../raw/assets/x.png)` o `![[x.png]]` se ven en edición y lectura; `![[x.png\|300]]` fija el ancho |
 | **Hover preview** | Pasa el ratón por cualquier `[[enlace]]` para ver la página sin abrirla |
 | **Historial** | `⌘/Ctrl+Alt+←/→` o los botones de ratón atrás/adelante |
 | **Enlaces** | `[[` autocompleta; rojos = página inexistente → clic para crearla; `⌘/Ctrl+clic` sigue un enlace en modo edición |
@@ -116,6 +118,9 @@ El editor se comporta como Obsidian:
 Además:
 
 - **New Page**: elige tipo y título; crea `wiki/<carpeta del tipo>/<prefijo><slug>.md` con plantilla y frontmatter.
+- **Sources**: bandeja de ficheros de `raw/` sin ingerir. Suelta ficheros en cualquier parte de la
+  ventana (o *Add files*) para copiarlos a `raw/` y usa *Copy prompt* para pedirle la ingesta a tu
+  agente. Nunca reemplaza una fuente existente.
 - **Search**: búsqueda con ranking y **Copy LLM context**.
 - **Index**: regenera `index.md` y `graph.json` (también se hace solo al guardar).
 - **Organize pages into folders** (paleta): mueve cada página a la carpeta de su tipo, corrige los
@@ -173,8 +178,8 @@ quedarse y guarda la otra en `.wiki/backup/`.
 
 ### Flujo típico con un agente
 
-1. Deja un documento en `raw/`.
-2. Pide: *"Ingiere raw/informe.pdf siguiendo AGENTS.md"*. El agente crea `src-informe`,
+1. Suelta un documento en la ventana de la app (o cópialo a `raw/`).
+2. En *Sources*, pulsa *Copy prompt* y pégalo en tu agente. El agente crea `src-informe`,
    actualiza los conceptos/entidades afectados, regenera el índice y registra en el log.
 3. Pregunta lo que quieras: el agente parte de `wiki/index.md`, amplía con `wiki.mjs search` y cita `[[ids]]`.
 4. De vez en cuando: *"Haz lint de la wiki"*.
@@ -191,6 +196,6 @@ sin ingerir a propósito para ver el lint en acción.
 | `editor.js` | Editor Live Preview (CodeMirror 6) |
 | `graph.js` | Vista de grafo (canvas + d3-force), global y local |
 | `app.js` | UI: árbol, navegación, lectura, panel derecho, búsqueda, quick switcher, paleta, init/index/lint |
-| `vendor/` | CodeMirror, d3-force y DOMPurify empaquetados en local |
+| `vendor/` | Librerías, iconos y estilos en local. Tras usar clases nuevas de Tailwind hay que regenerar `tailwind.css` (ver `vendor/README.md`) |
 | `test/` | Tests de la lógica y la CLI: `node --test` (Node 22+) |
-| `index.html`, `style.css` | Layout y estilos (Tailwind vía CDN) |
+| `index.html`, `style.css` | Layout y estilos (clases de Tailwind) |

@@ -25,6 +25,7 @@
   const META_IDS = new Set(['index', 'log', 'agents', 'claude', 'readme']);
 
   const MARKDOWN_RE = /\.(md|markdown)$/i;
+  const IMAGE_RE = /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i;
   const IGNORED_DIRS = new Set(['node_modules', 'venv', '__pycache__']);
 
   const WIKI_DIR = 'wiki';
@@ -128,6 +129,47 @@
     return 'conflict';
   }
 
+  // `..` and `.` resolved from a folder; null if it leaves the root.
+  function joinPath(dir, relative) {
+    const parts = dir ? dir.split('/') : [];
+    for (const part of relative.split('/')) {
+      if (part === '..') { if (!parts.length) return null; parts.pop(); }
+      else if (part && part !== '.') parts.push(part);
+    }
+    return parts.join('/');
+  }
+
+  // File a page refers to (`../../raw/assets/x.png`, `raw/assets/x.png` or just `x.png`, as
+  // Obsidian writes it). `files` is a Map or Set of the paths in the folder. Null if not found.
+  function resolveFile(url, fromPath, files) {
+    if (!url || /^([a-z][a-z0-9+.-]*:|\/\/)/i.test(url)) return null;
+    const names = new Set([url, url.replace(/[?#].*$/, '')]);
+    for (const name of [...names]) {
+      try { names.add(decodeURIComponent(name)); } catch { /* not encoded */ }
+    }
+    for (const name of names) {
+      const fromPage = name.startsWith('/') ? null : joinPath(dirname(fromPath), name);
+      if (fromPage && files.has(fromPage)) return fromPage;
+      const fromRoot = joinPath('', name);
+      if (fromRoot && files.has(fromRoot)) return fromRoot;
+    }
+    for (const name of names) {
+      const base = name.split('/').pop().toLowerCase();
+      if (!base) continue;
+      const found = [...files.keys()]
+        .filter(p => p.split('/').pop().toLowerCase() === base && !p.split('/').some(isIgnoredDir))
+        .sort((a, b) => a.length - b.length || (a < b ? -1 : 1));
+      if (found.length) return found[0];
+    }
+    return null;
+  }
+
+  // Obsidian's size syntax: `![alt|300](x.png)` and `![[x.png|300]]`.
+  function parseImageAlt(alt) {
+    const m = /^(?:(.*)\|)?(\d{1,4})(?:x\d{1,4})?$/.exec(alt || '');
+    return m ? { alt: m[1] || '', width: Number(m[2]) } : { alt: alt || '', width: null };
+  }
+
   // Links found in pages are only opened when they cannot run code.
   function isSafeUrl(url) {
     return /^(https?:|mailto:)/i.test(String(url).trim());
@@ -204,12 +246,21 @@
     };
   }
 
+  // `![[photo.png]]` shows a file; `![[con-page]]` is a link to a page.
+  function isFileEmbed(inner) {
+    const target = inner.split('|')[0].split('#')[0].trim();
+    return /\.(pdf|mp3|wav|ogg|m4a|mp4|webm|mov)$/i.test(target) || IMAGE_RE.test(target);
+  }
+
   function extractLinks(markdown) {
     const links = [];
-    const re = /\[\[([^\[\]\n]+?)\]\]/g;
+    const re = /(!?)\[\[([^\[\]\n]+?)\]\]/g;
     let m;
     const text = stripCode(markdown);
-    while ((m = re.exec(text))) links.push(parseLink(m[1]));
+    while ((m = re.exec(text))) {
+      if (m[1] && isFileEmbed(m[2])) continue;
+      links.push(parseLink(m[2]));
+    }
     return links;
   }
 
@@ -509,10 +560,7 @@
       add('error', 'duplicate-id', dup.id, `Same id in ${dup.paths.join(' and ')}. Ids must be unique.`);
     }
 
-    const ingested = new Set();
     for (const page of pages) {
-      page.raw.forEach(r => ingested.add(r.replace(/^\.?\//, '')));
-
       for (const target of page.broken) {
         add('error', 'broken-link', page.id, `Links to [[${target}]], which does not exist.`);
         wanted.set(target, (wanted.get(target) || 0) + 1);
@@ -547,10 +595,8 @@
       add('warn', 'outdated-index', graph.index.path, 'Does not match the pages (edited, merged or from an older version). Rebuild the index.');
     }
 
-    for (const rawPath of graph.raw) {
-      if (!ingested.has(rawPath)) {
-        add('warn', 'not-ingested', rawPath, 'Raw source not referenced by any page `raw:` field. Ingest it.');
-      }
+    for (const rawPath of pendingSources(graph)) {
+      add('warn', 'not-ingested', rawPath, 'Raw source not referenced by any page `raw:` field. Ingest it.');
     }
     for (const [target, count] of wanted) {
       if (count >= 2) add('info', 'wanted-page', target, `Referenced by ${count} pages but missing. Good candidate for a new page.`);
@@ -559,6 +605,21 @@
     const order = { error: 0, warn: 1, info: 2 };
     issues.sort((a, b) => order[a.severity] - order[b.severity] || a.code.localeCompare(b.code));
     return issues;
+  }
+
+  // Sources no page cites in its `raw:` yet.
+  function pendingSources(graph) {
+    const ingested = new Set();
+    for (const page of Object.values(graph.pages)) page.raw.forEach(p => ingested.add(p.replace(/^\.?\//, '')));
+    return graph.raw.filter(p => !ingested.has(p));
+  }
+
+  function ingestPrompt(paths) {
+    const what = paths.length === 1
+      ? `Ingest ${paths[0]} following the Ingest workflow in AGENTS.md.`
+      : `Ingest these sources following the Ingest workflow in AGENTS.md, one at a time and in this order:\n\n${paths.map(p => `- ${p}`).join('\n')}\n`;
+    return `${what}\nFirst list the 3–5 key takeaways and the pages you will create or update, and wait for my OK. ` +
+      `Then write them, run lint, rebuild the index and log it.${paths.length > 1 ? ' Continue with the next source when I confirm.' : ''}`;
   }
 
   function lintToMarkdown(issues) {
@@ -652,12 +713,8 @@
       // Some editors write links from the root of the folder instead.
       if (/^(raw|wiki)\//.test(decoded)) return moves.has(decoded) ? encode(moves.get(decoded)) + suffix : url;
 
-      const parts = from.split('/').slice(0, -1);
-      for (const part of decoded.split('/')) {
-        if (part === '..') { if (!parts.length) return url; parts.pop(); }
-        else if (part !== '.') parts.push(part);
-      }
-      const resolved = parts.join('/');
+      const resolved = joinPath(dirname(from), decoded);
+      if (!resolved) return url;
       if (from === to && !moves.has(resolved)) return url;
       return encode(relativePath(dirname(to), moves.get(resolved) || resolved)) + suffix;
     };
@@ -784,10 +841,10 @@ Everything starts at [[index]]: the catalog of every page, grouped by type.
 
 ## The loop
 
-1. **Capture** — drop the source in \`raw/\` (PDF, clipped article, meeting notes). Name it
+1. **Capture** — drop the source on the app window, or copy it to \`raw/\` (PDF, clipped article, meeting notes). Name it
    \`YYYY-MM-DD-topic.ext\` and use subfolders if you like (\`raw/articles/\`, \`raw/meetings/\`).
-   Lint shows it as *not ingested* until step 2.
-2. **Ingest** — ask the agent to ingest it (prompt below). Review what it proposes before it
+   It stays in *Sources* until step 2.
+2. **Ingest** — ask the agent to ingest it: *Sources → Copy prompt*, or the one below. Review what it proposes before it
    writes. One source at a time gives the best quality.
 3. **Query** — ask questions. The agent reads \`wiki/index.md\` first, drills into the relevant
    pages (then search, links and sources when needed) and cites them as \`[[id]]\`.
@@ -1025,6 +1082,8 @@ invoices are generated monthly from usage records, and how failed payments are r
   > [[src-a]] says 30 days; [[src-b]] (newer) says 14 days.
   \`\`\`
 
+- Show images from \`raw/assets/\` with a relative path, \`![What it shows](../../raw/assets/x.png)\`,
+  or with \`![[x.png]]\`.
 - Quote sparingly (a sentence or two) and summarise in your own words. Never paste a whole
   source into the wiki: that is what \`raw/\` is for.
 
@@ -1215,6 +1274,7 @@ Operations: \`ingest\`, \`query\`, \`lint\`, \`refactor\` (merge, split, rename,
 `;
 
   return {
+    IMAGE_RE, resolveFile, parseImageAlt, isFileEmbed, pendingSources, ingestPrompt,
     syncState, sameText, isSafeUrl, GIT_FILES,
     planOrganize, organizeNotes, typeDir, pagePath, WAY_OF_WORKING_ID,
     TYPES, META_IDS, WIKI_DIR, RAW_DIR, BIN_DIR, GRAPH_PATH,

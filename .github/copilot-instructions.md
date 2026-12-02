@@ -5,7 +5,7 @@ Este es un sistema de documentación atómica diseñado para ser consumido por I
 Se basa en la filosofía "One Concept = One File". Ver `README.md` y `.agent/context.md`.
 
 ## Coding Guidelines
-- **HTML/JS/CSS**: Usar Vanilla JS y Tailwind CSS (vía CDN en index.html). Sin build ni dependencias npm en la app; CodeMirror y d3-force van empaquetados en `vendor/` (ver `vendor/README.md`).
+- **HTML/JS/CSS**: Usar Vanilla JS y clases de Tailwind CSS. Sin dependencias npm ni CDN: todo va en `vendor/`. Al usar una clase nueva de Tailwind hay que regenerar `vendor/tailwind.css` (comando en `vendor/README.md`; `node --test` lo comprueba).
 - **Separación de concerns**:
   - Lógica de dominio (parseo, grafo, búsqueda, lint, plantillas) en `wiki-core.js`, compartida con la CLI.
   - UI y eventos en `app.js`; editor Live Preview en `editor.js`; grafo en `graph.js`.

@@ -59,7 +59,7 @@ function typeOf(fileName) {
 }
 
 const FILE_KINDS = {
-  image: /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i,
+  image: WikiCore.IMAGE_RE,
   pdf: /\.pdf$/i,
   video: /\.(mp4|webm|mov|m4v|ogv)$/i,
   audio: /\.(mp3|wav|ogg|m4a|flac|aac)$/i,
@@ -235,6 +235,8 @@ async function useDirectory(handle) {
   });
 
   // Clear previous state
+  imageUrls.forEach(({ url }) => URL.revokeObjectURL(url));
+  imageUrls.clear();
   documents = [];
   fileIndex = new Map();
   openFolders = new Set([WikiCore.WIKI_DIR]);
@@ -607,6 +609,8 @@ function refreshGraph() {
   const isWiki = documents.some(d => d.path === 'AGENTS.md');
   document.getElementById('initWikiBtn').classList.toggle('hidden', isWiki);
 
+  renderInbox();
+
   if (editor) editor.refresh();
   renderRightPanel();
   if (isGraphVisible()) updateGraphView();
@@ -641,6 +645,8 @@ function toggleFolder(element) {
 function initEditor() {
   editor = WikiEditor.create(document.getElementById('editorHost'), {
     exists: (target) => !!findDoc(target),
+    imageKey: (src) => currentDoc && WikiCore.resolveFile(src, currentDoc.path, fileIndex),
+    showImage: (img, src, alt) => showImage(img, src, alt, currentDoc ? currentDoc.path : ''),
     complete: completeLinks,
     renderProperties,
     onChange: handleEditorChange,
@@ -1102,12 +1108,65 @@ purify.addHook('afterSanitizeAttributes', (node) => {
     if (allowed.length) node.setAttribute('class', allowed.join(' '));
     else node.removeAttribute('class');
   }
+  if (node.nodeName === 'IMG') {
+    // The browser would ask the web server for `../raw/x.png`: loadImages() reads it instead
+    const src = node.getAttribute('src') || '';
+    node.removeAttribute('data-file');
+    node.removeAttribute('srcset');
+    if (src && !isRemoteImage(src)) {
+      node.removeAttribute('src');
+      node.setAttribute('data-file', src);
+    }
+  }
   if (node.nodeName === 'INPUT') node.setAttribute('type', 'checkbox'); // Only task lists
   if (node.nodeName === 'A' && node.hasAttribute('href')) {
     node.setAttribute('target', '_blank');
     node.setAttribute('rel', 'noopener noreferrer');
   }
 });
+
+// --- Images ---
+
+const isRemoteImage = (src) => /^(https?:|data:image\/|\/\/)/i.test(src);
+const imageUrls = new Map(); // path -> { url, modified }: object URLs of images in the folder
+
+// Loads an image of a page, from the folder or from the web.
+async function showImage(img, src, alt, fromPath) {
+  const spec = WikiCore.parseImageAlt(alt);
+  img.alt = spec.alt;
+  if (spec.width) img.width = spec.width;
+  if (isRemoteImage(src)) { img.src = src; return; }
+
+  const path = WikiCore.resolveFile(src, fromPath, fileIndex);
+  const doc = path && WikiCore.IMAGE_RE.test(path) && fileIndex.get(path);
+  if (!doc) return imageMissing(img, src);
+  const known = imageUrls.get(path);
+  if (known) img.src = known.url; // At once, so the page does not jump on every keystroke
+  try {
+    const file = await doc.handle.getFile();
+    let entry = imageUrls.get(path);
+    if (!entry || entry.modified !== file.lastModified) {
+      if (entry) URL.revokeObjectURL(entry.url);
+      entry = { url: URL.createObjectURL(file), modified: file.lastModified };
+      imageUrls.set(path, entry);
+    }
+    if (img.getAttribute('src') !== entry.url) img.src = entry.url;
+  } catch (e) {
+    imageMissing(img, src);
+  }
+}
+
+function imageMissing(img, src) {
+  const el = document.createElement('span');
+  el.className = 'image-missing';
+  el.textContent = `Image not found: ${src}`;
+  if (img.parentNode) img.replaceWith(el);
+}
+
+// sanitizeHtml() leaves images of the folder without `src`; this fills them in.
+function loadImages(container, fromPath) {
+  container.querySelectorAll('img[data-file]').forEach(img => showImage(img, img.dataset.file, img.alt, fromPath));
+}
 
 function sanitizeHtml(html) {
   return purify.sanitize(html, {
@@ -1122,7 +1181,13 @@ function sanitizeHtml(html) {
 function renderWikiLinks(html) {
   return html.split(/(<pre[\s\S]*?<\/pre>|<code[\s\S]*?<\/code>)/).map((part, i) => {
     if (i % 2 === 1) return part;
-    return part.replace(/\[\[([^\[\]]+?)\]\]/g, (match, inner) => {
+    return part.replace(/(!?)\[\[([^\[\]]+?)\]\]/g, (match, embed, inner) => {
+      if (embed && WikiCore.isFileEmbed(inner)) {
+        const [target, ...alias] = inner.split('|');
+        const src = target.split('#')[0].trim();
+        if (!WikiCore.IMAGE_RE.test(src)) return match;
+        return `<img src="${src.replace(/"/g, '&quot;')}" alt="${alias.join('|').trim().replace(/"/g, '&quot;')}">`;
+      }
       const link = WikiCore.parseLink(inner);
       const exists = !!findDoc(link.target);
       const label = link.alias || (link.heading ? `${link.target} › ${link.heading}` : link.target);
@@ -1185,6 +1250,7 @@ function renderPreview(markdown) {
     return;
   }
   output.innerHTML = renderMarkdown(markdown);
+  loadImages(output, currentDoc ? currentDoc.path : '');
   output.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el));
   output.querySelectorAll('input[type=checkbox]').forEach(el => { el.disabled = true; });
 }
@@ -1515,6 +1581,7 @@ function showHoverCard(el) {
       </div>
       ${page && WikiCore.summaryOf(page) ? `<div class="text-blue-200 text-xs mb-2 italic">${escapeHtml(WikiCore.summaryOf(page))}</div>` : ''}
       <div class="prose hover-prose">${sanitizeHtml(renderWikiLinks(marked.parse(excerpt)))}</div>`;
+    loadImages(hoverCard, doc.path);
   }
   const r = el.getBoundingClientRect();
   hoverCard.classList.remove('hidden');
@@ -1846,6 +1913,8 @@ const commands = [
   { label: 'Open way of working', icon: 'fa-route', run: () => openPage('gde-way-of-working') },
   { label: 'Open log', icon: 'fa-clock-rotate-left', run: () => openPage('log') },
   { label: 'Rebuild index', icon: 'fa-rotate', run: () => rebuildIndex() },
+  { label: 'Sources to ingest', icon: 'fa-inbox', run: () => openInbox() },
+  { label: 'Add source files to raw/…', icon: 'fa-file-import', run: () => document.getElementById('sourceInput').click() },
   { label: 'Lint wiki', icon: 'fa-stethoscope', run: () => openLintModal() },
   { label: 'Init wiki in this folder', icon: 'fa-wand-magic-sparkles', run: () => initWiki() },
   { label: 'Organize pages into folders', icon: 'fa-folder-tree', run: () => organizePages() },
@@ -2145,6 +2214,138 @@ function copyLintPrompt() {
 }
 
 
+// --- 11.5 SOURCES (inbox of raw/) ---
+
+const inboxModal = document.getElementById('inboxModal');
+
+function pendingSources() {
+  return graph ? WikiCore.pendingSources(graph) : [];
+}
+
+function renderInbox() {
+  const pending = pendingSources();
+  document.getElementById('inboxBtn').classList.toggle('hidden', !hasWikiDir);
+  const badge = document.getElementById('inboxBadge');
+  badge.innerText = pending.length;
+  badge.classList.toggle('hidden', !pending.length);
+  if (inboxModal.classList.contains('hidden')) return;
+
+  document.getElementById('inboxCopyAll').classList.toggle('hidden', pending.length < 2);
+  document.getElementById('inboxList').innerHTML = pending.length
+    ? pending.map(path => {
+        const dec = getFileDecorations(path);
+        return `
+          <div class="flex items-center gap-3 p-2 rounded hover:bg-gray-700">
+            <i class="fa-solid ${dec.icon} ${dec.color} w-4"></i>
+            <button data-open="${escapeHtml(path)}" class="flex-1 min-w-0 truncate text-left text-gray-200 hover:text-blue-300" title="Open ${escapeHtml(path)}">${escapeHtml(path.slice(WikiCore.RAW_DIR.length + 1))}</button>
+            <button data-prompt="${escapeHtml(path)}" class="text-xs text-blue-400 hover:text-blue-300 flex-shrink-0"><i class="fa-solid fa-copy mr-1"></i>Copy prompt</button>
+          </div>`;
+      }).join('')
+    : `<div class="text-center text-gray-400 py-8"><i class="fa-solid fa-circle-check text-3xl text-green-400 mb-2"></i>
+        <div>Nothing pending: every source has its page.</div>
+        <div class="text-xs text-gray-500 mt-1">Drop files anywhere in the window to add more.</div></div>`;
+}
+
+function openInbox() {
+  if (!directoryHandle) return;
+  if (!hasWikiDir) return showToast('This folder is not a wiki yet: run Init Wiki first.');
+  inboxModal.classList.remove('hidden');
+  renderInbox();
+}
+
+function closeInbox() {
+  inboxModal.classList.add('hidden');
+}
+
+function copyIngestPrompt(paths) {
+  if (!paths.length) return;
+  return copyToClipboard(WikiCore.ingestPrompt(paths), 'Prompt copied: paste it in your agent');
+}
+
+document.getElementById('inboxList').addEventListener('click', (e) => {
+  const button = e.target.closest('button');
+  if (!button) return;
+  if (button.dataset.prompt) return copyIngestPrompt([button.dataset.prompt]);
+  closeInbox();
+  selectFile(button.dataset.open);
+});
+
+document.getElementById('sourceInput').addEventListener('change', async (e) => {
+  const files = [...e.target.files];
+  e.target.value = ''; // So the same file can be chosen again
+  await addSources(files);
+});
+
+async function sameBytes(a, b) {
+  if (a.size !== b.size) return false;
+  const [x, y] = (await Promise.all([a.arrayBuffer(), b.arrayBuffer()])).map(buffer => new Uint8Array(buffer));
+  return x.every((byte, i) => byte === y[i]);
+}
+
+// Copies files to raw/. Sources are immutable: an existing one is never replaced.
+async function addSources(files) {
+  if (!directoryHandle) return showToast('Open a folder first.');
+  if (!hasWikiDir) return showToast('This folder is not a wiki yet: run Init Wiki first.');
+  const added = [], repeated = [], failed = [];
+  for (const file of files) {
+    if (OS_JUNK.has(file.name) || file.name.startsWith('.')) continue;
+    try {
+      await enqueue(async () => {
+        const dot = file.name.lastIndexOf('.');
+        const [stem, ext] = dot > 0 ? [file.name.slice(0, dot), file.name.slice(dot)] : [file.name, ''];
+        let path = `${WikiCore.RAW_DIR}/${file.name}`;
+        for (let n = 2; await fileExists(path); n++) {
+          if (await sameBytes(file, await (await getFileHandleByPath(path)).getFile())) { repeated.push(path); return; }
+          path = `${WikiCore.RAW_DIR}/${stem}-${n}${ext}`;
+        }
+        await writeFile(path, file);
+        added.push(path);
+      });
+    } catch (e) {
+      console.error(e);
+      failed.push(file.name);
+    }
+  }
+  if (added.length) await scanAndRenderDirectory();
+  const message = [
+    added.length && `Added ${added.length} file(s) to raw/`,
+    repeated.length && `${repeated.length} already there`,
+    failed.length && `could not add ${failed.join(', ')}`,
+  ].filter(Boolean).join(' · ');
+  if (message) showToast(message);
+  if (added.length || repeated.length) openInbox();
+}
+
+// Files dropped anywhere become sources. Capture phase: the editor would insert their text,
+// and the browser would leave the app to open them.
+const dropOverlay = document.getElementById('dropOverlay');
+const hasFiles = (e) => !!e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+
+window.addEventListener('dragover', (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  e.dataTransfer.dropEffect = hasWikiDir ? 'copy' : 'none';
+  dropOverlay.classList.toggle('hidden', !hasWikiDir);
+}, true);
+
+window.addEventListener('dragleave', (e) => {
+  if (!e.relatedTarget) dropOverlay.classList.add('hidden');
+}, true);
+
+window.addEventListener('drop', (e) => {
+  dropOverlay.classList.add('hidden');
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const isFolder = (item) => item.webkitGetAsEntry && item.webkitGetAsEntry()?.isDirectory;
+  const items = [...e.dataTransfer.items].filter(item => item.kind === 'file');
+  const files = items.filter(item => !isFolder(item)).map(item => item.getAsFile()).filter(Boolean);
+  if (files.length < items.length) showToast('Folders are skipped: drop the files inside, or copy the folder to raw/.');
+  if (files.length) addSources(files);
+}, true);
+
+
 // --- 12. FILE CREATION & UTILS ---
 
 const modal = document.getElementById('newFileModal');
@@ -2314,6 +2515,7 @@ document.addEventListener('keydown', function (e) {
     if (!pickerModal.classList.contains('hidden')) return closePicker();
     hideHoverCard();
     closeLintModal();
+    closeInbox();
     return;
   }
   if (!mod) return;
