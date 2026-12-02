@@ -2,7 +2,7 @@
 // Markdown syntax is hidden except where the cursor is; [[links]], frontmatter,
 // checkboxes, rules and bullets render inline. Exposes window.WikiEditor.create().
 (function () {
-  const { EditorState, StateField, StateEffect, Annotation, Compartment } = CM.state;
+  const { EditorState, StateField, StateEffect, Annotation, Compartment, Transaction } = CM.state;
   const { EditorView, Decoration, WidgetType, keymap, drawSelection, dropCursor, placeholder, lineNumbers, highlightActiveLineGutter } = CM.view;
   const { syntaxTree, ensureSyntaxTree, syntaxHighlighting, HighlightStyle, indentOnInput } = CM.language;
   const { defaultKeymap, history, historyKeymap, indentWithTab } = CM.commands;
@@ -359,7 +359,11 @@
         }
 
         const href = t.closest('[data-href]');
-        if (href) { e.preventDefault(); window.open(href.dataset.href, '_blank', 'noopener'); return true; }
+        if (href) {
+          e.preventDefault();
+          if (WikiCore.isSafeUrl(href.dataset.href)) window.open(href.dataset.href, '_blank', 'noopener');
+          return true;
+        }
 
         // Ctrl/Cmd+click follows a link even while its source is revealed.
         if (e.metaKey || e.ctrlKey) {
@@ -433,9 +437,21 @@
         view.setState(EditorState.create({ doc: text, extensions: extensions(), selection: { anchor } }));
         view.scrollDOM.scrollTop = 0;
       },
-      // Replace the content keeping the editor state (e.g. regenerated index).
+      // Replace the content keeping the editor state (regenerated index, changes on disk).
+      // Only the part that differs is touched, so the cursor and scroll stay in place.
       replaceDoc(text) {
-        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, annotations: External.of(true) });
+        const next = view.state.toText(text);
+        const a = view.state.doc.toString();
+        const b = next.toString();
+        if (a === b) return;
+        let from = 0;
+        while (from < a.length && from < b.length && a[from] === b[from]) from++;
+        let end = 0;
+        while (end < a.length - from && end < b.length - from && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+        view.dispatch({
+          changes: { from, to: a.length - end, insert: next.slice(from, b.length - end) },
+          annotations: [External.of(true), Transaction.addToHistory.of(false)],
+        });
       },
       getDoc() { return view.state.doc.toString(); },
       refresh() { view.dispatch({ effects: refreshEffect.of(null) }); },

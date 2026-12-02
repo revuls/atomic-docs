@@ -1,0 +1,3 @@
+# Generated or local: rebuild graph.json with `node .wiki/bin/wiki.mjs index`
+graph.json
+backup/

@@ -1,0 +1,74 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+const W = createRequire(import.meta.url)('../wiki-core.js');
+
+const page = (type, body = '', extra = '') => `---\ntype: ${type}\ntitle: T\nsummary: S\n${extra}---\n${body}\n`;
+const codes = (docs) => W.lint(W.buildGraph(docs)).map(i => i.code);
+
+test('syncState never saves over a change made outside', () => {
+  assert.equal(W.syncState('a', 'a', 'a'), 'same');
+  assert.equal(W.syncState('a', 'mine', 'a'), 'save');
+  assert.equal(W.syncState('a', 'a', 'theirs'), 'reload');
+  assert.equal(W.syncState('a', 'mine', 'theirs'), 'conflict');
+  assert.equal(W.syncState('a', 'both', 'both'), 'same');
+  assert.equal(W.syncState('a', 'mine', null), 'gone');
+  assert.equal(W.syncState('a\r\nb', 'a\nb', 'a\r\nb'), 'same', 'line endings are not a change');
+});
+
+test('isSafeUrl rejects URLs that run code', () => {
+  for (const url of ['https://x.y', 'HTTP://x.y', 'mailto:a@b.c']) assert.ok(W.isSafeUrl(url), url);
+  for (const url of ['javascript:alert(1)', ' JavaScript:alert(1)', 'data:text/html,x', 'blob:x', '']) assert.ok(!W.isSafeUrl(url), url);
+});
+
+test('a page only changes its own line of the index', () => {
+  const a = { path: 'wiki/concepts/con-a.md', content: page('concept') };
+  const b = { path: 'wiki/concepts/con-b.md', content: page('concept') };
+  const one = W.renderIndex(W.buildGraph([a])).split('\n');
+  const two = W.renderIndex(W.buildGraph([b, a])).split('\n');
+  assert.deepEqual(two.filter(l => !one.includes(l)).length, 1);
+  assert.deepEqual(one.filter(l => !two.includes(l)), []);
+});
+
+test('lint reports an outdated index', () => {
+  const doc = { path: 'wiki/concepts/con-a.md', content: page('concept') };
+  const index = { path: 'wiki/index.md', content: W.renderIndex(W.buildGraph([doc])) };
+  assert.ok(!codes([doc, index]).includes('outdated-index'));
+  assert.ok(codes([doc, { ...index, content: 'old' }]).includes('outdated-index'));
+});
+
+test('planOrganize moves pages by type, keeps topics and fixes relative links', () => {
+  const plan = W.planOrganize([
+    { path: 'wiki/billing/con-a.md', content: page('concept', '![](../../raw/assets/x.png) [b](../ent-b.md#h) [w](https://x.y) `[c](../ent-b.md)`') },
+    { path: 'wiki/ent-b.md', content: page('entity', '[[con-a]]') },
+    { path: 'wiki/adr-c.md', content: page('decision') }, // Not a type: the prefix decides
+    { path: 'raw/note.md', content: 'raw' },
+  ]);
+  const to = Object.fromEntries(plan.files.map(f => [f.from, f.to]));
+  assert.deepEqual(to, {
+    'wiki/billing/con-a.md': 'wiki/concepts/billing/con-a.md',
+    'wiki/ent-b.md': 'wiki/entities/ent-b.md',
+    'wiki/adr-c.md': 'wiki/decisions/adr-c.md',
+  });
+  assert.match(plan.files[0].content, /!\[\]\(\.\.\/\.\.\/\.\.\/raw\/assets\/x\.png\) \[b\]\(\.\.\/\.\.\/entities\/ent-b\.md#h\) \[w\]\(https:\/\/x\.y\) `\[c\]\(\.\.\/ent-b\.md\)`/);
+});
+
+test('planOrganize never takes an existing path', () => {
+  const plan = W.planOrganize([
+    { path: 'wiki/con-a.md', content: page('concept') },
+    { path: 'wiki/concepts/con-A.md', content: page('concept') },
+  ]);
+  assert.equal(plan.files.length, 0);
+  assert.equal(plan.conflicts.length, 1);
+});
+
+test('planOrganize retires moc-home only when it is just a list of maps', () => {
+  const map = { path: 'wiki/maps/moc-x.md', content: page('moc', '[[moc-home|Home]]') };
+  const concept = { path: 'wiki/concepts/con-a.md', content: page('concept') };
+  const plain = W.planOrganize([{ path: 'wiki/moc-home.md', content: page('moc', '[[moc-x]]') }, map]);
+  assert.equal(plain.retired, 'wiki/moc-home.md');
+  assert.match(plain.files[0].content, /\[\[index\|Home\]\]/);
+  const custom = W.planOrganize([{ path: 'wiki/moc-home.md', content: page('moc', '[[con-a]]') }, map, concept]);
+  assert.equal(custom.retired, null);
+  assert.equal(custom.files[0].to, 'wiki/maps/moc-home.md');
+});

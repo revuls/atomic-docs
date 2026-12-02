@@ -13,6 +13,9 @@
   <!-- Marked.js (Markdown Parsing) -->
   <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 
+  <!-- DOMPurify (pages may carry HTML from the web), bundled locally -->
+  <script src="vendor/purify.min.js"></script>
+
   <!-- Highlight.js (Code Highlighting) -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
@@ -137,6 +140,13 @@
                 class="fa-solid fa-table-columns fa-flip-horizontal"></i></button>
           </div>
         </div>
+      </div>
+
+      <!-- The open file changed on disk while it had unsaved edits -->
+      <div id="conflictBanner" role="alert" class="hidden flex flex-wrap items-center gap-3 px-3 py-2 text-xs bg-yellow-900 text-yellow-100 border-b border-yellow-700">
+        <span class="flex-1 min-w-[14rem]"><i class="fa-solid fa-code-merge mr-1"></i> <span id="conflictText"></span> The version you don't choose is kept in <code>.wiki/backup/</code>.</span>
+        <button onclick="resolveConflict('mine')" class="bg-yellow-700 hover:bg-yellow-600 rounded px-2 py-1">Keep mine</button>
+        <button onclick="resolveConflict('disk')" id="conflictDiskBtn" class="bg-yellow-700 hover:bg-yellow-600 rounded px-2 py-1">Use disk version</button>
       </div>
 
       <!-- Viewer for images, PDF, media and files without a text form -->

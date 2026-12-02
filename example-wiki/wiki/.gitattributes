@@ -1,0 +1,3 @@
+# Keep both sides when merging; then rebuild the index
+index.md merge=union
+log.md merge=union

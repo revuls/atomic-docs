@@ -1,5 +1,8 @@
 # vendor/
 
+`purify.min.js` is DOMPurify 3.4.18 (`dist/purify.min.js` of the npm package, without the source map
+line). It cleans the HTML of pages before showing them; keep it up to date.
+
 `codemirror.bundle.js` is a local, minified IIFE bundle that exposes `window.CM` with
 CodeMirror 6 (editor) and d3-force (graph layout). It is vendored so the app works offline
 and without CDN version conflicts between CodeMirror packages.

@@ -3,6 +3,7 @@ let directoryHandle = null;
 let currentFilePath = null;
 let currentDoc = null; // Entry open in the main area
 let documents = []; // Markdown pages in the graph: { id, name, path, handle, content, indexed: true }
+let diskState = new Map(); // Fingerprint of the folder at the last scan, to notice outside changes
 let fileIndex = new Map(); // Every file in the tree, by path (pages and everything else)
 let openToken = 0; // Discards a slow file load when another file was opened meanwhile
 let viewerUrl = null; // Object URL of the file in the viewer
@@ -224,6 +225,8 @@ async function openFolder() {
 }
 
 async function useDirectory(handle) {
+  if (!await leaveCurrentDoc()) return;
+  if (indexTimeout) await rebuildIndex(true); // Pending in the folder we are leaving
   directoryHandle = handle;
 
   document.getElementById('currentFolderName').innerText = directoryHandle.name;
@@ -284,7 +287,100 @@ async function fileExists(path) {
   }
 }
 
-async function scanAndRenderDirectory() {
+// Disk reads and writes run one after another: a scan must never see a half-finished save.
+let diskQueue = Promise.resolve();
+function enqueue(task) {
+  const run = diskQueue.then(task);
+  diskQueue = run.catch(() => {});
+  return run;
+}
+
+// Current text of a file on disk, or null if it no longer exists.
+async function readDisk(doc) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const decoded = decodeText(await (await doc.handle.getFile()).arrayBuffer());
+      return decoded ? decoded.text : '';
+    } catch (e) {
+      if (e.name === 'NotFoundError') return null;
+      if (attempt >= 2) throw e;
+      await new Promise(resolve => setTimeout(resolve, 100)); // Another program is writing it
+    }
+  }
+}
+
+// Cheap fingerprint of the folder: names, plus date and size of pages and of the open file.
+async function snapshotFolder(dirHandle, pathContext = '', map = new Map()) {
+  const jobs = [];
+  for await (const entry of dirHandle.values()) {
+    if (OS_JUNK.has(entry.name) || WikiCore.isIgnoredDir(entry.name)) continue;
+    const path = pathContext ? `${pathContext}/${entry.name}` : entry.name;
+    if (entry.kind === 'directory') {
+      map.set(path, 'dir');
+      jobs.push(snapshotFolder(entry, path, map));
+    } else if (WikiCore.isIndexedPath(path) || path === currentFilePath) {
+      map.set(path, '');
+      jobs.push(entry.getFile().then(f => map.set(path, `${f.lastModified}:${f.size}`)));
+    } else {
+      map.set(path, '');
+    }
+  }
+  await Promise.all(jobs);
+  return map;
+}
+
+// Our own writes are not news.
+async function noteWrite(path, handle) {
+  if (!diskState.has(path)) return;
+  const f = await handle.getFile();
+  diskState.set(path, `${f.lastModified}:${f.size}`);
+}
+
+// Picks up what an agent, git or another editor changed. Returns whether anything did.
+async function refreshFromDisk() {
+  const root = directoryHandle;
+  if (!root) return false;
+  let changed;
+  try {
+    changed = await enqueue(async () => {
+      const now = await snapshotFolder(root);
+      // A file opened after the scan has no fingerprint yet
+      if (currentFilePath && diskState.get(currentFilePath) === '' && now.get(currentFilePath)) {
+        diskState.set(currentFilePath, now.get(currentFilePath));
+      }
+      return now.size !== diskState.size || [...now].some(([path, stamp]) => diskState.get(path) !== stamp);
+    });
+  } catch (e) {
+    return false; // Permission expired, or files moving right now: try again next time
+  }
+  if (!changed || root !== directoryHandle) return false;
+  await scanAndRenderDirectory();
+  return true;
+}
+
+// Agents work while the app is in view, so look every few seconds and when coming back.
+let watchTimer = null;
+async function watchDisk() {
+  clearTimeout(watchTimer);
+  if (document.hidden) return;
+  const start = performance.now();
+  try {
+    await refreshFromDisk();
+  } catch (e) {
+    console.warn('Could not refresh from disk:', e);
+  }
+  // Big folders are checked less often
+  clearTimeout(watchTimer);
+  watchTimer = setTimeout(watchDisk, Math.max(3000, (performance.now() - start) * 20));
+}
+document.addEventListener('visibilitychange', watchDisk);
+window.addEventListener('focus', watchDisk);
+
+function scanAndRenderDirectory() {
+  return enqueue(scanNow);
+}
+
+async function scanNow() {
   if (!directoryHandle) return;
 
   const listContainer = document.getElementById('fileList');
@@ -293,28 +389,101 @@ async function scanAndRenderDirectory() {
   const scan = { pages: [], files: new Map(), unreadable: [], rawFiles: [] };
   hasWikiDir = false;
 
+  // Taken first: a change made during the scan will show up in the next check
+  const snapshot = await snapshotFolder(directoryHandle).catch(() => new Map());
   const treeHTML = await buildTree(directoryHandle, '', scan);
+
+  // The open file may have changed, moved or disappeared. The user may also switch files
+  // while we look, hence the loop. From here on nothing waits, so no keystroke is lost.
+  let prev, next;
+  do {
+    prev = currentDoc;
+    next = prev ? locateAfterScan(prev, scan) : null;
+    if (next && next !== prev && !next.indexed) await loadFile(next);
+  } while (prev !== currentDoc);
+
+  diskState = snapshot;
   documents = scan.pages;
   rawFiles = scan.rawFiles;
-
-  // The open file keeps what was loaded for it; a rescan only lists the folder again.
-  const reopened = currentDoc && scan.files.get(currentDoc.path);
-  if (reopened) {
-    if (!reopened.indexed) {
-      const { kind, content, readOnly, readOnlyReason, eol, file, size, note } = currentDoc;
-      Object.assign(reopened, { kind, content, readOnly, readOnlyReason, eol, file, size, note });
-    }
-    currentDoc = reopened;
-  }
   fileIndex = scan.files;
-
   listContainer.innerHTML = treeHTML;
+  if (prev && next !== prev) syncOpenDoc(prev, next);
+  if (currentFilePath) revealInTree(currentFilePath);
   refreshGraph();
+  renderConflict();
 
   if (scan.unreadable.length) {
     console.warn('Could not read:', scan.unreadable);
     showToast(`${scan.unreadable.length} item(s) could not be read (marked with a warning).`);
   }
+}
+
+// Entry of the open file in a new scan: the same path or, if a page was moved, wherever its
+// id is now. Returns the same object when the scan says nothing about it.
+function locateAfterScan(doc, scan) {
+  const found = scan.files.get(doc.path);
+  if (found) return found;
+  const notScanned = isProtectedPath(doc.path) || (!scan.files.size && scan.unreadable.length) ||
+    scan.unreadable.some(p => doc.path === p || doc.path.startsWith(`${p}/`));
+  if (notScanned) return doc;
+  if (!doc.indexed || WikiCore.isRawPath(doc.path)) return null;
+  const sameId = scan.pages.filter(d => d.id.toLowerCase() === doc.id.toLowerCase() && !WikiCore.isRawPath(d.path));
+  return sameId.length === 1 ? sameId[0] : null;
+}
+
+// Moves the open file to its new entry, keeping unsaved edits.
+function syncOpenDoc(prev, next) {
+  const dirty = isDirty(prev);
+  if (!next) {
+    if (dirty) { prev.conflict = 'gone'; return; } // Stays open until the user decides
+    closeCurrentDoc();
+    showToast(`${prev.path} was deleted or moved outside the app`);
+    return;
+  }
+
+  const wasEditable = isEditable(prev);
+  if (wasEditable && isEditable(next)) {
+    const disk = next.content;
+    const state = WikiCore.syncState(prev.saved, prev.content, disk);
+    next.conflict = null;
+    if (state === 'save' || state === 'conflict') {
+      next.content = prev.content;
+      next.saved = prev.saved;
+      if (state === 'conflict') next.conflict = 'changed';
+    } else if (state === 'reload') {
+      showInEditor(disk);
+      showToast(`Updated from disk: ${next.name}`);
+    }
+  } else if (dirty) {
+    prev.conflict = 'changed';
+    return;
+  }
+
+  currentDoc = next;
+  if (next.path !== prev.path) {
+    navHistory = navHistory.map(path => (path === prev.path ? next.path : path));
+    currentFilePath = next.path;
+    document.getElementById('currentFileName').innerText = next.path;
+    document.getElementById('currentFileName').title = next.path;
+  }
+  if (!isEditable(next) && next.file && prev.file && next.file.lastModified !== prev.file.lastModified) renderViewer(next);
+}
+
+function showInEditor(text) {
+  editor.replaceDoc(text);
+  renderPreview(text);
+  document.getElementById('fileTokenCount').innerText = `${estimateTokens(text)} tkn`;
+}
+
+function closeCurrentDoc() {
+  clearTimeout(autosaveTimeout);
+  autosaveTimeout = null;
+  navHistory = navHistory.filter(p => p !== currentFilePath);
+  navIndex = navHistory.length - 1;
+  currentDoc = null;
+  currentFilePath = null;
+  if (!isGraphVisible()) showMain('empty');
+  renderConflict();
 }
 
 // Lists every entry of a folder. A failure on one entry never stops the scan.
@@ -365,8 +534,10 @@ async function buildTree(dirHandle, pathContext, scan) {
     // Pages are read up front for links and search; other files when opened.
     if (WikiCore.isIndexedPath(fullPath)) {
       try {
-        doc.content = await (await entry.getFile()).text();
-        Object.assign(doc, { indexed: true, kind: 'markdown', readOnly: false, eol: doc.content.includes('\r\n') ? '\r\n' : '\n' });
+        const decoded = decodeText(await (await entry.getFile()).arrayBuffer()) || { text: '', readOnlyReason: 'Binary content' };
+        doc.content = doc.saved = decoded.text;
+        const readOnlyReason = decoded.readOnlyReason || '';
+        Object.assign(doc, { indexed: true, kind: 'markdown', readOnly: !!readOnlyReason, readOnlyReason, eol: doc.content.includes('\r\n') ? '\r\n' : '\n' });
         scan.pages.push(doc);
       } catch (e) {
         scan.unreadable.push(fullPath);
@@ -414,11 +585,16 @@ async function loadLazyFolder(element) {
   }
 }
 
+// While a rebuild is scheduled the index is expected to lag behind.
+function currentLint() {
+  return WikiCore.lint(graph).filter(i => i.code !== 'outdated-index' || !indexTimeout);
+}
+
 // Recompute links, backlinks, search index and lint after any content change.
 function refreshGraph() {
   graph = WikiCore.buildGraph(documents.map(d => ({ path: d.path, content: d.content })), rawFiles);
   searchIndex = WikiCore.buildSearchIndex(graph);
-  lintIssues = WikiCore.lint(graph);
+  lintIssues = currentLint();
 
   const totalTokens = documents.reduce((n, d) => n + estimateTokens(d.content), 0);
   document.getElementById('projectTotalTokens').innerText = `${totalTokens} tokens`;
@@ -544,7 +720,7 @@ async function loadFile(doc) {
       return;
     }
     doc.kind = WikiCore.isMarkdownPath(doc.name) ? 'markdown' : 'text';
-    doc.content = decoded.text;
+    doc.content = doc.saved = decoded.text;
     doc.eol = decoded.text.includes('\r\n') ? '\r\n' : '\n';
     const reason = isProtectedPath(doc.path) ? 'Generated folder' : decoded.readOnlyReason;
     doc.readOnly = !!reason;
@@ -574,19 +750,36 @@ function isEditable(doc) {
   return !!doc && (doc.kind === 'markdown' || doc.kind === 'text');
 }
 
+// Edits not written yet.
+function isDirty(doc) {
+  return isEditable(doc) && !doc.readOnly && !WikiCore.sameText(doc.content, doc.saved);
+}
+
+function revealInTree(path) {
+  document.querySelectorAll('.tree-item').forEach(el => el.classList.remove('selected'));
+  const selectedEl = document.querySelector(`.tree-item[data-path="${CSS.escape(path)}"]`);
+  if (selectedEl) selectedEl.classList.add('selected');
+  return selectedEl;
+}
+
 async function selectFile(fullPath, { fromHistory = false } = {}) {
-    const doc = fileIndex.get(fullPath);
-    if (!doc) return;
+    if (!fileIndex.has(fullPath)) return;
     const token = ++openToken;
 
-    // Flush pending edits of the page we are leaving
-    if (autosaveTimeout && currentFilePath && currentFilePath !== fullPath) {
-      clearTimeout(autosaveTimeout);
-      autosaveTimeout = null;
-      await saveCurrentDoc(true);
+    // Already open with edits: show it again, never reload it over them
+    if (currentFilePath === fullPath && isDirty(currentDoc)) {
+      showMain('editor');
+      return;
     }
+    if (!await leaveCurrentDoc()) return;
 
-    if (!doc.indexed) await loadFile(doc);
+    // A scan may replace the entries while the file loads
+    let doc;
+    do {
+      doc = fileIndex.get(fullPath);
+      if (!doc || token !== openToken) return;
+      if (!doc.indexed) await loadFile(doc);
+    } while (fileIndex.get(fullPath) !== doc);
     if (token !== openToken) return;
 
     if (!fromHistory && navHistory[navIndex] !== fullPath) {
@@ -599,10 +792,8 @@ async function selectFile(fullPath, { fromHistory = false } = {}) {
     currentFilePath = doc.path;
 
     // Update UI highlights, expanding the folders that contain the file
-    document.querySelectorAll('.tree-item').forEach(el => el.classList.remove('selected'));
-    const selectedEl = document.querySelector(`.tree-item[data-path="${CSS.escape(fullPath)}"]`);
+    const selectedEl = revealInTree(fullPath);
     if (selectedEl) {
-      selectedEl.classList.add('selected');
       let block = selectedEl.closest('.tree-children');
       while (block) {
         if (block.classList.contains('hidden')) toggleFolder(block.previousElementSibling);
@@ -627,6 +818,7 @@ async function selectFile(fullPath, { fromHistory = false } = {}) {
     editor.setDoc(editable ? doc.content : '', { plain: doc.kind === 'text', readOnly: !!doc.readOnly });
     if (editable) renderPreview(doc.content);
     renderRightPanel();
+    renderConflict();
     if (viewMode === 'reading') document.getElementById('previewPane').scrollTop = 0;
 }
 
@@ -684,58 +876,190 @@ function showMain(which) {
 
 // --- 4. SAVE & DELETE ---
 
-function debounceAutosave() {
-  const unsavedIndicator = document.getElementById('unsavedIndicator');
-  unsavedIndicator.innerHTML = '<i class="fa-solid fa-spinner fa-spin text-[8px]"></i> Saving...';
-  unsavedIndicator.classList.remove('hidden', 'text-yellow-500', 'text-green-500', 'text-red-500');
-  unsavedIndicator.classList.add('text-blue-400');
+const saveStates = {
+  saving: ['fa-spinner fa-spin', 'Saving...', 'text-blue-400'],
+  autosaved: ['fa-check', 'Autosaved', 'text-green-500'],
+  failed: ['fa-circle-exclamation', 'Save Failed', 'text-red-500'],
+  conflict: ['fa-code-merge', 'Not saved', 'text-yellow-500'],
+};
 
+function showSaveState(state) {
+  const el = document.getElementById('unsavedIndicator');
+  el.classList.remove('text-yellow-500', 'text-green-500', 'text-red-500', 'text-blue-400');
+  el.classList.toggle('hidden', !state);
+  if (!state) return;
+  const [icon, label, color] = saveStates[state];
+  el.innerHTML = `<i class="fa-solid ${icon} text-[8px]"></i> ${label}`;
+  el.classList.add(color);
+}
+
+function debounceAutosave() {
   clearTimeout(autosaveTimeout);
+  autosaveTimeout = null;
+  if (currentDoc && currentDoc.conflict) return showSaveState('conflict'); // Waiting for the user's choice
+  showSaveState('saving');
   autosaveTimeout = setTimeout(() => {
     autosaveTimeout = null;
     saveCurrentDoc(true);
   }, 1500);
 }
 
-async function saveCurrentDoc(isAutosave = false) {
-    if (!isEditable(currentDoc)) return;
-    if (currentDoc.readOnly) return showToast(`This file is read-only (${currentDoc.readOnlyReason}).`);
-
-    const doc = currentDoc;
-
-    try {
-        // The editor works with \n internally; keep the file's own line endings on disk
-        const writable = await doc.handle.createWritable();
-        await writable.write(doc.eol === '\r\n' ? doc.content.replace(/\r?\n/g, '\r\n') : doc.content);
-        await writable.close();
-
-        if (doc.indexed) {
-          refreshGraph();
-          scheduleIndexRebuild();
-        }
-
-        const unsavedIndicator = document.getElementById('unsavedIndicator');
-        if (isAutosave) {
-            unsavedIndicator.innerHTML = '<i class="fa-solid fa-check text-[8px]"></i> Autosaved';
-            unsavedIndicator.classList.remove('text-blue-400');
-            unsavedIndicator.classList.add('text-green-500');
-            setTimeout(() => {
-                if (!autosaveTimeout) {
-                    unsavedIndicator.classList.add('hidden');
-                }
-            }, 2000);
-        } else {
-            showToast('Saved to disk');
-            unsavedIndicator.classList.add('hidden');
-        }
-    } catch (e) {
-        console.error(e);
-        const unsavedIndicator = document.getElementById('unsavedIndicator');
-        unsavedIndicator.innerHTML = '<i class="fa-solid fa-circle-exclamation text-[8px]"></i> Save Failed';
-        unsavedIndicator.classList.add('text-red-500');
-        showToast("Error saving. Browser permissions might be needed.");
-    }
+async function writeDoc(doc, text) {
+  // The editor works with \n internally; keep the file's own line endings on disk
+  const writable = await doc.handle.createWritable();
+  await writable.write(doc.eol === '\r\n' ? text.replace(/\r?\n/g, '\r\n') : text);
+  await writable.close();
+  doc.saved = text;
+  await noteWrite(doc.path, doc.handle);
 }
+
+// Writes the open file only if nobody else changed it since it was read.
+// Returns 'saved', 'conflict', 'gone' or 'failed'.
+function saveOpenDoc() {
+  return enqueue(async () => {
+    const doc = currentDoc; // Read inside the queue: a scan may have replaced the entry
+    if (!isEditable(doc) || doc.readOnly) return 'saved';
+    try {
+      const text = doc.content;
+      const disk = await readDisk(doc);
+      const state = WikiCore.syncState(doc.saved, text, disk);
+      if (state === 'gone' || state === 'conflict') return state;
+      if (state === 'save') await writeDoc(doc, text);
+      else if (state === 'same') doc.saved = text;
+      else if (WikiCore.sameText(doc.content, text)) {
+        // No edits of ours, but newer on disk
+        doc.content = doc.saved = disk;
+        showInEditor(disk);
+      }
+      doc.conflict = null;
+      return 'saved';
+    } catch (e) {
+      console.error(e);
+      return 'failed';
+    }
+  });
+}
+
+async function saveCurrentDoc(isAutosave = false) {
+  if (!isEditable(currentDoc)) return 'saved';
+  if (currentDoc.readOnly) {
+    showToast(`This file is read-only (${currentDoc.readOnlyReason}).`);
+    return 'saved';
+  }
+  clearTimeout(autosaveTimeout);
+  autosaveTimeout = null;
+
+  let result = await saveOpenDoc();
+  if (result === 'gone') {
+    // Maybe an agent moved the page: the scan finds it and keeps the edits
+    await scanAndRenderDirectory();
+    if (currentDoc && !currentDoc.conflict) result = await saveOpenDoc();
+  }
+  const doc = currentDoc;
+  if (!doc) return result;
+
+  if (result === 'saved') {
+    if (doc.indexed) {
+      scheduleIndexRebuild();
+      refreshGraph();
+    }
+    if (!autosaveTimeout) {
+      if (isAutosave) {
+        showSaveState('autosaved');
+        setTimeout(() => { if (!autosaveTimeout && !(currentDoc && isDirty(currentDoc))) showSaveState(null); }, 2000);
+      } else {
+        showToast('Saved to disk');
+        showSaveState(null);
+      }
+    }
+  } else if (result === 'failed') {
+    showSaveState('failed');
+    showToast('Error saving. Browser permissions might be needed.');
+  } else {
+    doc.conflict = result === 'gone' ? 'gone' : 'changed';
+    renderConflict();
+  }
+  return result;
+}
+
+function renderConflict() {
+  const conflict = currentDoc && currentDoc.conflict;
+  document.getElementById('conflictBanner').classList.toggle('hidden', !conflict);
+  if (!conflict) {
+    if (!currentDoc || !isDirty(currentDoc)) showSaveState(null);
+    return;
+  }
+  clearTimeout(autosaveTimeout);
+  autosaveTimeout = null;
+  const gone = conflict === 'gone';
+  document.getElementById('conflictText').innerText = gone
+    ? 'This file was deleted outside the app and you have unsaved edits.'
+    : 'This file changed on disk (an agent, git or another editor) while you were editing it.';
+  document.getElementById('conflictDiskBtn').innerText = gone ? 'Discard my edits' : 'Use disk version';
+  showSaveState('conflict');
+}
+
+// Either choice keeps a copy of the other version.
+async function resolveConflict(choice) {
+  try {
+    await enqueue(async () => {
+      const doc = currentDoc;
+      if (!doc || !doc.conflict) return;
+      const disk = await readDisk(doc);
+      if (choice === 'mine') {
+        if (disk === null) {
+          doc.handle = await getFileHandleByPath(doc.path, true);
+        } else {
+          await writeFile(backupPath(doc.path), await doc.handle.getFile()); // Byte by byte
+        }
+        await writeDoc(doc, doc.content);
+      } else {
+        await writeFile(backupPath(doc.path), doc.content);
+        doc.content = doc.saved = disk === null ? '' : disk;
+        if (disk !== null) showInEditor(disk);
+      }
+      doc.conflict = null;
+      if (choice === 'disk' && disk === null) closeCurrentDoc();
+    });
+    scheduleIndexRebuild();
+    await scanAndRenderDirectory();
+    showToast('Done. The other version is in .wiki/backup/');
+  } catch (e) {
+    console.error(e);
+    showToast('Error resolving the conflict. Nothing was discarded.');
+  }
+}
+
+// Before opening something else: save, or set the edits aside if they cannot be saved.
+// Returns false when they are only in memory, so the file must stay open.
+async function leaveCurrentDoc() {
+  clearTimeout(autosaveTimeout);
+  autosaveTimeout = null;
+  if (!currentDoc || !isDirty(currentDoc)) return true;
+  if (await saveCurrentDoc(true) === 'saved') return true;
+  if (!currentDoc || !isDirty(currentDoc)) return true;
+  const { name } = currentDoc;
+  try {
+    await enqueue(async () => {
+      const doc = currentDoc;
+      await writeFile(backupPath(doc.path), doc.content);
+      const disk = await readDisk(doc);
+      doc.content = doc.saved = disk === null ? '' : disk;
+      doc.conflict = null;
+    });
+    showToast(`${name} changed on disk: your version is in .wiki/backup/`);
+    refreshGraph();
+    return true;
+  } catch (e) {
+    console.error(e);
+    showToast(`${name} could not be saved. Copy your text before leaving it.`);
+    return false;
+  }
+}
+
+window.addEventListener('beforeunload', (e) => {
+  if (currentDoc && isDirty(currentDoc)) e.preventDefault();
+});
 
 async function deleteCurrentDoc() {
   if (!currentFilePath) return;
@@ -747,16 +1071,14 @@ async function deleteCurrentDoc() {
   try {
     clearTimeout(autosaveTimeout);
     autosaveTimeout = null;
-    const parent = await getParentHandle(currentFilePath);
-    await parent.removeEntry(currentFilePath.split('/').pop());
-    showToast(`Deleted ${currentFilePath}`);
-    navHistory = navHistory.filter(p => p !== currentFilePath);
-    navIndex = navHistory.length - 1;
-    currentDoc = null;
-    currentFilePath = null;
-    showMain('empty');
-    await scanAndRenderDirectory();
+    await enqueue(async () => {
+      const parent = await getParentHandle(currentFilePath);
+      await parent.removeEntry(currentFilePath.split('/').pop());
+      showToast(`Deleted ${currentFilePath}`);
+      closeCurrentDoc();
+    });
     scheduleIndexRebuild();
+    await scanAndRenderDirectory();
   } catch (e) {
     console.error(e);
     showToast('Error deleting file.');
@@ -770,6 +1092,31 @@ marked.setOptions({
   breaks: true,
   gfm: true
 });
+
+// Pages can carry HTML written by others or clipped from the web, and this app can write to
+// the user's folder: nothing in a page may run code, restyle the app or pose as its UI.
+const purify = DOMPurify(window);
+purify.addHook('afterSanitizeAttributes', (node) => {
+  if (node.hasAttribute('class')) {
+    const allowed = [...node.classList].filter(c => /^(language-[\w+#.-]+|wikilink|broken)$/.test(c));
+    if (allowed.length) node.setAttribute('class', allowed.join(' '));
+    else node.removeAttribute('class');
+  }
+  if (node.nodeName === 'INPUT') node.setAttribute('type', 'checkbox'); // Only task lists
+  if (node.nodeName === 'A' && node.hasAttribute('href')) {
+    node.setAttribute('target', '_blank');
+    node.setAttribute('rel', 'noopener noreferrer');
+  }
+});
+
+function sanitizeHtml(html) {
+  return purify.sanitize(html, {
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: ['style', 'form', 'button', 'select', 'textarea', 'dialog'],
+    FORBID_ATTR: ['style', 'popover', 'popovertarget'],
+    SANITIZE_NAMED_PROPS: true,
+  });
+}
 
 // Replace [[target|alias]] with clickable links, leaving code blocks untouched.
 function renderWikiLinks(html) {
@@ -796,7 +1143,7 @@ function renderProperties(data) {
         const exists = !!findDoc(s);
         return `<a class="wikilink ${exists ? '' : 'broken'}" data-target="${escapeHtml(s.toLowerCase())}">${escapeHtml(s)}</a>`;
       }).join(' ');
-    } else if (key === 'url' && list[0]) {
+    } else if (key === 'url' && list[0] && WikiCore.isSafeUrl(list[0])) {
       html = `<a class="prop-url" href="${escapeHtml(list[0])}" target="_blank" rel="noopener">${escapeHtml(list[0])}</a>`;
     } else {
       html = escapeHtml(list.join(', '));
@@ -814,7 +1161,7 @@ function renderMarkdown(markdown) {
   let line = markdown.slice(0, markdown.length - body.length).split('\n').length;
   for (const token of marked.lexer(body)) {
     if (token.type !== 'space') {
-      html += `<div class="md-block" data-line="${line}">${renderWikiLinks(marked.parser([token]))}</div>`;
+      html += `<div class="md-block" data-line="${line}">${sanitizeHtml(renderWikiLinks(marked.parser([token])))}</div>`;
     }
     line += (token.raw.match(/\n/g) || []).length;
   }
@@ -978,12 +1325,17 @@ function renderLinksTab() {
       <li class="panel-item">
         <div class="flex items-center justify-between gap-2">
           <a class="wikilink" data-target="${escapeHtml(m.id)}">${escapeHtml(graph.pages[m.id].title)}</a>
-          <button onclick="linkMention('${escapeHtml(m.id)}')" class="text-[11px] text-blue-400 hover:text-blue-300 flex-shrink-0">Link</button>
+          <button data-mention="${escapeHtml(m.id)}" class="text-[11px] text-blue-400 hover:text-blue-300 flex-shrink-0">Link</button>
         </div>
         <div class="text-gray-500 text-xs">…${escapeHtml(m.snippet)}…</div>
       </li>`).join('') : '<li class="text-gray-600 text-xs">None</li>'}</ul>
   `;
 }
+
+document.getElementById('rightTabLinks').addEventListener('click', (e) => {
+  const button = e.target.closest('[data-mention]');
+  if (button) linkMention(button.dataset.mention);
+});
 
 // Pages whose text mentions this page's title but do not link to it yet.
 function mentionRegex(title) {
@@ -1036,15 +1388,23 @@ function unlinkedMentions(page) {
 
 async function linkMention(otherId) {
   const page = graph.pages[currentPageId()];
-  const doc = findDoc(otherId);
-  const hit = doc && findAnyMention(doc.content, page);
-  if (!hit) return;
-  const link = hit.text.toLowerCase() === page.id ? `[[${page.id}]]` : `[[${page.id}|${hit.text}]]`;
-  doc.content = doc.content.slice(0, hit.from) + link + doc.content.slice(hit.to);
+  if (!page) return;
   try {
-    const writable = await doc.handle.createWritable();
-    await writable.write(doc.content);
-    await writable.close();
+    const linked = await enqueue(async () => {
+      const doc = findDoc(otherId);
+      if (!doc || doc.readOnly) return false;
+      const text = await readDisk(doc); // It may be newer than our copy
+      const hit = text !== null && findAnyMention(text, page);
+      if (!hit) return false;
+      const link = hit.text.toLowerCase() === page.id ? `[[${page.id}]]` : `[[${page.id}|${hit.text}]]`;
+      doc.content = text.slice(0, hit.from) + link + text.slice(hit.to);
+      await writeDoc(doc, doc.content);
+      return true;
+    });
+    if (!linked) {
+      await refreshFromDisk();
+      return showToast(`${otherId} changed and no longer mentions this page`);
+    }
     showToast(`Linked from ${otherId}`);
     refreshGraph();
     scheduleIndexRebuild();
@@ -1154,7 +1514,7 @@ function showHoverCard(el) {
         <i class="fa-solid ${dec.icon} ${dec.color}"></i> ${escapeHtml(doc.id)}${page ? ` · ${page.backlinks.length} backlinks · ${page.tokens} tkn` : ''}
       </div>
       ${page && WikiCore.summaryOf(page) ? `<div class="text-blue-200 text-xs mb-2 italic">${escapeHtml(WikiCore.summaryOf(page))}</div>` : ''}
-      <div class="prose hover-prose">${renderWikiLinks(marked.parse(excerpt))}</div>`;
+      <div class="prose hover-prose">${sanitizeHtml(renderWikiLinks(marked.parse(excerpt)))}</div>`;
   }
   const r = el.getBoundingClientRect();
   hoverCard.classList.remove('hidden');
@@ -1524,6 +1884,7 @@ async function initWiki() {
       'AGENTS.md': WikiCore.AGENTS_TEMPLATE,
       'CLAUDE.md': WikiCore.CLAUDE_TEMPLATE,
       [`${WikiCore.WIKI_DIR}/log.md`]: WikiCore.LOG_TEMPLATE,
+      ...WikiCore.GIT_FILES,
     };
     if (!findDoc(WikiCore.WAY_OF_WORKING_ID)) {
       files[WikiCore.pagePath('guide', WikiCore.WAY_OF_WORKING_ID)] = WikiCore.wayOfWorkingTemplate();
@@ -1573,19 +1934,21 @@ async function installCli() {
 }
 
 function backupPath(name) {
-  return `.wiki/backup/${name}.${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}`;
+  return `.wiki/backup/${name}.${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 23)}`;
 }
 
 // Write pending edits and read the folder again, so bulk operations work on what is on disk.
+// Returns false if the open file has a conflict to resolve first.
 async function syncWithDisk() {
   clearTimeout(indexTimeout);
-  if (autosaveTimeout) {
-    clearTimeout(autosaveTimeout);
-    autosaveTimeout = null;
-    await saveCurrentDoc(true);
-    clearTimeout(indexTimeout);
-  }
+  indexTimeout = null;
+  if (currentDoc && isDirty(currentDoc)) await saveCurrentDoc(true);
+  clearTimeout(indexTimeout);
+  indexTimeout = null;
   await scanAndRenderDirectory();
+  if (!currentDoc || !isDirty(currentDoc)) return true;
+  showToast('Resolve or save the open file first.');
+  return false;
 }
 
 // Bring an older wiki up to date: schema templates (keeping the old copies), CLI and folders.
@@ -1596,7 +1959,7 @@ async function updateSchema() {
     '• Pages move to the folder of their type (wiki/concepts/, wiki/entities/…).\n' +
     '• index.md becomes the entry point and replaces moc-home.')) return;
   try {
-    await syncWithDisk();
+    if (!await syncWithDisk()) return;
     const templates = { 'AGENTS.md': WikiCore.AGENTS_TEMPLATE, 'CLAUDE.md': WikiCore.CLAUDE_TEMPLATE };
     const changed = [];
     for (const [path, content] of Object.entries(templates)) {
@@ -1605,6 +1968,9 @@ async function updateSchema() {
       if (doc) await writeFile(backupPath(path), doc.content);
       await writeFile(path, content);
       changed.push(path);
+    }
+    for (const [path, content] of Object.entries(WikiCore.GIT_FILES)) {
+      if (!await fileExists(path)) await writeFile(path, content);
     }
     await installCli();
     await scanAndRenderDirectory();
@@ -1626,7 +1992,7 @@ async function organizePages() {
   if (!directoryHandle) return;
   if (!hasWikiDir) return showToast('This folder is not a wiki yet: run Init Wiki first.');
   try {
-    await syncWithDisk();
+    if (!await syncWithDisk()) return;
     const plan = WikiCore.planOrganize(documents, graph);
     const moves = plan.files.filter(f => f.from !== f.to);
     const skipped = plan.conflicts.length ? `${plan.conflicts.length} page(s) skipped: the destination already exists` : '';
@@ -1653,29 +2019,32 @@ async function applyOrganize({ files, retired }) {
   if (!files.length && !retired) return;
   const openPath = currentFilePath;
   const moved = new Map();
-  for (const { from, to, content, changed } of files) {
-    // Unchanged pages are copied byte by byte
-    await writeFile(to, changed ? content : await (await getFileHandleByPath(from)).getFile());
-    if (from === to) continue;
-    moved.set(from, to);
-    await removeFile(from);
-  }
-  if (retired) {
-    await writeFile(backupPath('moc-home.md'), await (await getFileHandleByPath(retired)).getFile());
-    await removeFile(retired);
-    moved.set(retired, indexPath());
-  }
+  await enqueue(async () => {
+    for (const { from, to, content, changed } of files) {
+      // Unchanged pages are copied byte by byte
+      const readOnly = fileIndex.get(from)?.readOnly; // Not UTF-8: move it, never rewrite it
+      await writeFile(to, changed && !readOnly ? content : await (await getFileHandleByPath(from)).getFile());
+      if (from === to) continue;
+      moved.set(from, to);
+      await removeFile(from);
+    }
+    if (retired) {
+      await writeFile(backupPath('moc-home.md'), await (await getFileHandleByPath(retired)).getFile());
+      await removeFile(retired);
+      moved.set(retired, indexPath());
+    }
 
-  const notes = WikiCore.organizeNotes({ files, retired });
-  if (notes.length) {
-    const logPath = `${WikiCore.WIKI_DIR}/log.md`;
-    const log = await fileExists(logPath) ? await (await (await getFileHandleByPath(logPath)).getFile()).text() : WikiCore.LOG_TEMPLATE;
-    await writeFile(logPath, log + WikiCore.formatLogEntry('refactor', 'Organize pages into folders', notes));
-  }
+    const notes = WikiCore.organizeNotes({ files, retired });
+    if (notes.length) {
+      const logPath = `${WikiCore.WIKI_DIR}/log.md`;
+      const log = await fileExists(logPath) ? await (await (await getFileHandleByPath(logPath)).getFile()).text() : WikiCore.LOG_TEMPLATE;
+      await writeFile(logPath, log + WikiCore.formatLogEntry('refactor', 'Organize pages into folders', notes));
+    }
 
-  navHistory = navHistory.map(path => moved.get(path) || path);
-  currentDoc = null;
-  currentFilePath = null;
+    navHistory = navHistory.map(path => moved.get(path) || path);
+    currentDoc = null;
+    currentFilePath = null;
+  });
   await scanAndRenderDirectory();
   const reopen = openPath && (moved.get(openPath) || openPath);
   if (reopen && fileIndex.has(reopen)) await selectFile(reopen, { fromHistory: true });
@@ -1694,23 +2063,26 @@ async function removeFile(path) {
 
 async function rebuildIndex(silent = false) {
   if (!directoryHandle || !graph) return;
+  clearTimeout(indexTimeout);
+  indexTimeout = null;
   try {
+    await refreshFromDisk(); // Never drop pages an agent has just written
     const path = indexPath();
-    const indexContent = WikiCore.renderIndex(graph);
-    const handle = await writeFile(path, indexContent);
-    await writeFile(WikiCore.GRAPH_PATH, JSON.stringify(WikiCore.graphToJSON(graph), null, 2) + '\n');
-
-    const existing = documents.find(d => d.path === path);
-    if (existing) {
-      existing.content = indexContent;
-      if (currentFilePath === path) {
-        editor.replaceDoc(indexContent);
-        renderPreview(indexContent);
+    const isNew = await enqueue(async () => {
+      const indexContent = WikiCore.renderIndex(graph);
+      const existing = documents.find(d => d.path === path);
+      if (!existing || !WikiCore.sameText(existing.saved, indexContent)) {
+        await noteWrite(path, await writeFile(path, indexContent));
       }
-    } else {
-      documents.push({ id: 'index', name: 'index.md', path, handle, content: indexContent });
-      await scanAndRenderDirectory();
-    }
+      await writeFile(WikiCore.GRAPH_PATH, JSON.stringify(WikiCore.graphToJSON(graph), null, 2) + '\n');
+      if (!existing) return true;
+      existing.content = existing.saved = indexContent;
+      existing.conflict = null;
+      if (currentFilePath === path) showInEditor(indexContent);
+      return false;
+    });
+    if (isNew) await scanAndRenderDirectory();
+    else refreshGraph();
     if (!silent) showToast(`Index rebuilt: ${Object.keys(graph.pages).length} pages`);
   } catch (e) {
     console.error(e);
@@ -1834,8 +2206,8 @@ async function createNewFile() {
 
       // Re-scan to update the sidebar, then open the new page
       if (path.includes('/')) openFolders.add(path.split('/').slice(0, -1).join('/'));
-      await scanAndRenderDirectory();
       scheduleIndexRebuild();
+      await scanAndRenderDirectory();
       await selectFile(path);
       setViewMode(viewMode === 'reading' ? 'live' : viewMode);
       editor.focus();
@@ -1880,6 +2252,7 @@ window.addEventListener('DOMContentLoaded', async () => {
    initEditor();
    setViewMode(prefs.get('viewMode', 'live'));
    await checkRecentFolder();
+   watchDisk();
 });
 
 

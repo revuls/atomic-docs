@@ -26,7 +26,7 @@ The human side of the process is in `wiki/guides/gde-way-of-working.md`.
 | `wiki/index.md` | Generated | **Entry point.** Catalog by type: one line per page with summary, aliases, tags, sources, date and size. |
 | `wiki/log.md` | LLM, append-only | History of ingests, queries, lint passes and refactors. |
 | `wiki/<type folder>/` | LLM | The pages, one `.md` file each, in the folder of their type (next table). |
-| `.wiki/graph.json` | Generated | Links, backlinks, summaries and tokens of every page. |
+| `.wiki/graph.json` | Generated, not in git | Links, backlinks, summaries and tokens of every page. Missing after a clone: run `index`. |
 | `.wiki/bin/wiki.mjs` | Tool | Search and maintenance CLI (Node 18+). |
 | `AGENTS.md` | Both | This file. Propose changes when a convention stops working. |
 
@@ -247,6 +247,7 @@ Goal: a wiki that is connected, consistent, current and easy to search. Two pass
 | `broken-link` | Typo: fix the link. Deserves a page: create it. Otherwise remove the link. |
 | `no-frontmatter`, `no-type`, `no-summary` | Add them, following the rules above. |
 | `not-ingested` | Run the Ingest workflow (ask first if there are many files). |
+| `outdated-index` | Run `index`. Usual after a `git pull` or merge. |
 | `misplaced` | Run `organize`. If the `type:` is wrong, fix it first. |
 | `stale` | Re-read the newer source, update the page, bump `updated:`. |
 | `orphan` | Link it from its most related page and from its `moc-`. |

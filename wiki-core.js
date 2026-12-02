@@ -31,6 +31,13 @@
   const RAW_DIR = 'raw';
   const BIN_DIR = '.wiki/bin';
   const GRAPH_PATH = '.wiki/graph.json';
+
+  // Generated and append-only files change in every operation, so two people working on
+  // different pages would always conflict on them. `union` keeps the lines of both sides.
+  const GIT_FILES = {
+    '.wiki/.gitignore': '# Generated or local: rebuild graph.json with `node .wiki/bin/wiki.mjs index`\ngraph.json\nbackup/\n',
+    [`${WIKI_DIR}/.gitattributes`]: '# Keep both sides when merging; then rebuild the index\nindex.md merge=union\nlog.md merge=union\n',
+  };
   const WAY_OF_WORKING_ID = 'gde-way-of-working'; // Linked from the top of index.md
   const LEGACY_HOME_ID = 'moc-home'; // Entry point of older wikis, replaced by index.md
 
@@ -105,6 +112,25 @@
 
   function dirname(path) {
     return path.split('/').slice(0, -1).join('/');
+  }
+
+  function sameText(a, b) {
+    return a.replace(/\r\n/g, '\n') === b.replace(/\r\n/g, '\n');
+  }
+
+  // What to do with an open file, given the text both sides started from (`saved`), the one
+  // in the editor (`mine`) and the one on disk now (null if the file is gone).
+  function syncState(saved, mine, disk) {
+    if (disk === null) return 'gone';
+    if (sameText(mine, disk)) return 'same';
+    if (sameText(disk, saved)) return 'save';
+    if (sameText(mine, saved)) return 'reload';
+    return 'conflict';
+  }
+
+  // Links found in pages are only opened when they cannot run code.
+  function isSafeUrl(url) {
+    return /^(https?:|mailto:)/i.test(String(url).trim());
   }
 
   function estimateTokens(text) {
@@ -213,10 +239,12 @@
     const duplicates = [];
     const raw = new Set(rawFiles);
     const meta = [];
+    const index = { path: null, content: null };
 
     for (const doc of docs) {
       if (isRawPath(doc.path)) { raw.add(doc.path); continue; }
       const id = idFromPath(doc.path);
+      if (doc.path === `${WIKI_DIR}/index.md`) Object.assign(index, doc);
       if (META_IDS.has(id)) { meta.push(doc.path); continue; }
       if (pages[id]) { duplicates.push({ id, paths: [pages[id].path, doc.path] }); continue; }
 
@@ -264,7 +292,7 @@
       for (const target of page.links) pages[target].backlinks.push(page.id);
     }
 
-    return { pages, bodies, raw: [...raw].sort(), meta, duplicates };
+    return { pages, bodies, raw: [...raw].sort(), meta, duplicates, index: { path: index.path, content: index.content } };
   }
 
   function summaryOf(page) {
@@ -278,7 +306,8 @@
     for (const page of Object.values(graph.pages)) {
       (TYPES[page.type] ? groups[page.type] : groups.other).push(page);
     }
-    for (const list of Object.values(groups)) list.sort((a, b) => a.id.localeCompare(b.id));
+    // Same order on every machine, whatever its language
+    for (const list of Object.values(groups)) list.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     return groups;
   }
 
@@ -514,6 +543,10 @@
       }
     }
 
+    if (graph.index.content !== null && !sameText(graph.index.content, renderIndex(graph))) {
+      add('warn', 'outdated-index', graph.index.path, 'Does not match the pages (edited, merged or from an older version). Rebuild the index.');
+    }
+
     for (const rawPath of graph.raw) {
       if (!ingested.has(rawPath)) {
         add('warn', 'not-ingested', rawPath, 'Raw source not referenced by any page `raw:` field. Ingest it.');
@@ -538,10 +571,10 @@
   // --- 6. GENERATED FILES ---
 
   // index.md is the entry point of the wiki: the catalog people and LLMs read first.
+  // It depends only on the pages, with no dates or totals, so a page only ever changes its
+  // own line and git can merge the index of several people.
   function renderIndex(graph) {
     const groups = groupByType(graph);
-    const pages = Object.values(graph.pages);
-    const totalTokens = pages.reduce((n, p) => n + p.tokens, 0);
     const start = [];
     if (graph.pages[WAY_OF_WORKING_ID]) start.push(`New here? Read [[${WAY_OF_WORKING_ID}]].`);
     start.push('Recent changes: [[log]].');
@@ -550,7 +583,7 @@
       '',
       `Entry point of the wiki: every page, grouped by type. ${start.join(' ')}`,
       '',
-      `> Generated ${today()} · ${pages.length} pages · ~${totalTokens} tokens total. Do not edit by hand: rebuild it with the app or \`node ${BIN_DIR}/wiki.mjs index\`.`,
+      `> Generated file. Do not edit by hand: rebuild it with the app or \`node ${BIN_DIR}/wiki.mjs index\`.`,
       '>',
       '> **LLM: read this file first.** Open every page whose summary or aliases look relevant, then follow their links as far as the question needs. Each line: `[[id]] — summary · aka aliases · tags · sources · updated · size`. A page is at `<folder of its section>/<id>.md` unless its line says otherwise.',
       '',
@@ -571,7 +604,7 @@
       if (!list.length) continue;
       const base = TYPES[type] ? typeDir(type) : null;
       const inBase = base && list.some(p => p.path.startsWith(`${base}/`));
-      lines.push(`## ${TYPES[type] ? TYPES[type].label : 'Other'} (${list.length})${inBase ? ` — \`${base}/\`` : ''}`, '');
+      lines.push(`## ${TYPES[type] ? TYPES[type].label : 'Other'}${inBase ? ` — \`${base}/\`` : ''}`, '');
 
       // Pages in topic subfolders (wiki/concepts/billing/) get their own subsection.
       const topics = new Map();
@@ -585,7 +618,7 @@
       if (direct.length) lines.push(...direct.map(p => entry(p, base)), '');
       for (const dir of [...topics.keys()].sort()) {
         const inTopic = topics.get(dir);
-        lines.push(`### ${dir.slice(base.length + 1)} (${inTopic.length}) — \`${dir}/\``, '', ...inTopic.map(p => entry(p, dir)), '');
+        lines.push(`### ${dir.slice(base.length + 1)} — \`${dir}/\``, '', ...inTopic.map(p => entry(p, dir)), '');
       }
     }
     return lines.join('\n');
@@ -840,6 +873,10 @@ the open page: the fastest way to explore its neighbourhood.
 Keep the wiki in git and commit after each operation (\`ingest: <title>\`, \`lint: <date>\`).
 Every LLM change is then reviewable and reversible.
 
+Working as a team: pull before you start and push after each operation. Git merges
+\`index.md\` and \`log.md\` by itself, so only real conflicts (two people on the same page) need
+you. After a merge, rebuild the index (*Index* in the app or \`node .wiki/bin/wiki.mjs index\`).
+
 ## Related
 
 - [[index]]
@@ -887,7 +924,8 @@ schema: follow its workflows for every ingest, question and lint.
   in \`wiki/\`. Never touch \`raw/\`, \`wiki/index.md\` or \`.wiki/graph.json\` by hand.
 - **Finish every write operation** with \`lint\`, \`index\` and \`log\`, then a short report.
 - **Git**: if this folder is a git repository, suggest one commit per operation
-  (\`ingest: <title>\`, \`lint: <date>\`), and commit only when the user asks.
+  (\`ingest: <title>\`, \`lint: <date>\`), and commit only when the user asks. After a pull or merge,
+  run \`index\`.
 `;
 
   const AGENTS_TEMPLATE = `# Wiki Schema (AGENTS.md)
@@ -918,7 +956,7 @@ The human side of the process is in \`wiki/guides/gde-way-of-working.md\`.
 | \`wiki/index.md\` | Generated | **Entry point.** Catalog by type: one line per page with summary, aliases, tags, sources, date and size. |
 | \`wiki/log.md\` | LLM, append-only | History of ingests, queries, lint passes and refactors. |
 | \`wiki/<type folder>/\` | LLM | The pages, one \`.md\` file each, in the folder of their type (next table). |
-| \`.wiki/graph.json\` | Generated | Links, backlinks, summaries and tokens of every page. |
+| \`.wiki/graph.json\` | Generated, not in git | Links, backlinks, summaries and tokens of every page. Missing after a clone: run \`index\`. |
 | \`.wiki/bin/wiki.mjs\` | Tool | Search and maintenance CLI (Node 18+). |
 | \`AGENTS.md\` | Both | This file. Propose changes when a convention stops working. |
 
@@ -1139,6 +1177,7 @@ Goal: a wiki that is connected, consistent, current and easy to search. Two pass
 | \`broken-link\` | Typo: fix the link. Deserves a page: create it. Otherwise remove the link. |
 | \`no-frontmatter\`, \`no-type\`, \`no-summary\` | Add them, following the rules above. |
 | \`not-ingested\` | Run the Ingest workflow (ask first if there are many files). |
+| \`outdated-index\` | Run \`index\`. Usual after a \`git pull\` or merge. |
 | \`misplaced\` | Run \`organize\`. If the \`type:\` is wrong, fix it first. |
 | \`stale\` | Re-read the newer source, update the page, bump \`updated:\`. |
 | \`orphan\` | Link it from its most related page and from its \`moc-\`. |
@@ -1176,6 +1215,7 @@ Operations: \`ingest\`, \`query\`, \`lint\`, \`refactor\` (merge, split, rename,
 `;
 
   return {
+    syncState, sameText, isSafeUrl, GIT_FILES,
     planOrganize, organizeNotes, typeDir, pagePath, WAY_OF_WORKING_ID,
     TYPES, META_IDS, WIKI_DIR, RAW_DIR, BIN_DIR, GRAPH_PATH,
     today, slugify, idFromPath, isRawPath, typeFromId, estimateTokens,

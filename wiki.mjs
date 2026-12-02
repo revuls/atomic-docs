@@ -3,6 +3,7 @@
 // Usage: node wiki.mjs <command> [args] [--root DIR]
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -186,6 +187,7 @@ const commands = {
       'AGENTS.md': W.AGENTS_TEMPLATE,
       'CLAUDE.md': W.CLAUDE_TEMPLATE,
       [`${W.WIKI_DIR}/log.md`]: W.LOG_TEMPLATE,
+      ...W.GIT_FILES,
     };
     // It may already exist in another folder (older wikis were flat).
     if (!load(target).pages[W.WAY_OF_WORKING_ID]) {
@@ -219,6 +221,10 @@ const commands = {
 
     console.log(`Wiki ready at ${target}`);
     for (const c of created) console.log(`  + ${c}`);
+    const tracked = spawnSync('git', ['ls-files', W.GRAPH_PATH], { cwd: target, encoding: 'utf8' });
+    if (tracked.status === 0 && tracked.stdout.trim()) {
+      console.log(`\n${W.GRAPH_PATH} is generated and no longer belongs in git. Stop tracking it with:\n  git rm --cached ${W.GRAPH_PATH}`);
+    }
     console.log(`\nNext: drop sources into raw/ and ask your agent to "ingest raw/<file> following AGENTS.md".`);
   },
 

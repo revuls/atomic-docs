@@ -19,11 +19,15 @@ El sistema implementa el patrón LLM Wiki (ver `README.md`).
 - **Navegación**: `tryNavigate()` busca el id; si no existe y tiene prefijo conocido, abre el modal New Page prellenado. `selectFile()` mantiene `navHistory` (atrás/adelante).
 - **Editor**: `editor.setDoc()` al abrir; `onChange` → `handleEditorChange()` actualiza el documento en memoria y programa el autoguardado. `editor.refresh()` tras `refreshGraph()` para repintar enlaces rotos.
 - **Atajos** (fase de captura en `document`): ⌘S guardar, ⌘O quick switcher, ⌘P paleta, ⌘G grafo, ⌘E lectura/edición, ⌘⌥←/→ historial.
+- **Disco compartido**: otros (agentes, git) escriben en la misma carpeta. `doc.saved` es el texto del que parte la edición; `WikiCore.syncState(saved, mine, disk)` decide si guardar, recargar o avisar (`#conflictBanner`, `resolveConflict()`). `watchDisk()` busca cambios cada pocos segundos. Toda lectura o escritura en disco pasa por `enqueue()`; no llamar a `enqueue()` desde dentro de una tarea encolada.
 - **Punto de entrada**: `wiki/index.md` (`indexPath()`), generado por `renderIndex`. La app lo abre al cargar la carpeta y los agentes lo leen primero. No hay página `moc-home`.
 - **Carpetas**: cada página va en `wiki/<TYPES[type].dir>/`, con subcarpetas de tema opcionales. `planOrganize()` calcula los movimientos sin escribir; la CLI (`organize`) y la app (`applyOrganize()`) los aplican. Lint avisa con `misplaced`.
 - **Wiki ops**: `initWiki()`, `updateSchema()`, `organizePages()`, `rebuildIndex()`, `openLintModal()`, `copySearchContext()`.
 
 ## Consideraciones de Diseño
+- El HTML de las páginas pasa siempre por `sanitizeHtml()` y las URL por `WikiCore.isSafeUrl()`. Nada de `onclick` con datos interpolados: usar `data-*`.
+- `renderIndex` no incluye fechas ni totales, para que git pueda fusionar el índice.
+- Tests: `node --test`.
 - "Local-first". No hay backend; los ficheros markdown en disco son la fuente de verdad.
 - Toda la lógica de dominio va en `wiki-core.js` para que la app y la CLI den resultados idénticos.
 - El árbol muestra todo lo que hay en la carpeta salvo basura del sistema (`.DS_Store`, `Thumbs.db`, `desktop.ini`). `fileIndex` guarda todos los ficheros; `documents` solo las páginas.

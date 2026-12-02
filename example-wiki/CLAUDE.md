@@ -33,4 +33,5 @@ schema: follow its workflows for every ingest, question and lint.
   in `wiki/`. Never touch `raw/`, `wiki/index.md` or `.wiki/graph.json` by hand.
 - **Finish every write operation** with `lint`, `index` and `log`, then a short report.
 - **Git**: if this folder is a git repository, suggest one commit per operation
-  (`ingest: <title>`, `lint: <date>`), and commit only when the user asks.
+  (`ingest: <title>`, `lint: <date>`), and commit only when the user asks. After a pull or merge,
+  run `index`.

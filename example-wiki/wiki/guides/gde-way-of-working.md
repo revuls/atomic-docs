@@ -114,6 +114,10 @@ the open page: the fastest way to explore its neighbourhood.
 Keep the wiki in git and commit after each operation (`ingest: <title>`, `lint: <date>`).
 Every LLM change is then reviewable and reversible.
 
+Working as a team: pull before you start and push after each operation. Git merges
+`index.md` and `log.md` by itself, so only real conflicts (two people on the same page) need
+you. After a merge, rebuild the index (*Index* in the app or `node .wiki/bin/wiki.mjs index`).
+
 ## Related
 
 - [[index]]

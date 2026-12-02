@@ -26,7 +26,7 @@ mi-wiki/
 │   ├── syntheses/       # syn-*  comparativas y respuestas archivadas
 │   └── sources/         # src-*  resumen de cada fuente de raw/
 └── .wiki/
-    ├── graph.json       # Generado: links, backlinks, summary y tokens de cada página
+    ├── graph.json       # Generado (fuera de git): links, backlinks, summary y tokens de cada página
     └── bin/wiki.mjs     # CLI de búsqueda para agentes (Node 18+, sin dependencias)
 ```
 
@@ -153,6 +153,24 @@ Para ver antes qué páginas se moverían:
 node wiki.mjs organize --dry-run --root ~/mi-wiki
 ```
 
+### Trabajar en equipo con git
+
+- `index.md` y `log.md` se fusionan solos (`wiki/.gitattributes`, `merge=union`), y `graph.json` no se
+  versiona (`.wiki/.gitignore`). Solo hay conflicto si dos personas tocan la misma página.
+- Después de un `git pull` o un merge, regenera el índice (*Index* o `wiki.mjs index`). Lint avisa con
+  `outdated-index` si hace falta.
+- En wikis creadas antes, ejecuta `init --upgrade` y deja de versionar el grafo:
+
+```bash
+git rm --cached .wiki/graph.json
+```
+
+### Editar a la vez que un agente
+
+La app detecta en unos segundos lo que cambian un agente, git u otro editor y actualiza la página
+abierta. Si tenías ediciones sin guardar en esa página, no sobrescribe nada: pregunta con qué versión
+quedarse y guarda la otra en `.wiki/backup/`.
+
 ### Flujo típico con un agente
 
 1. Deja un documento en `raw/`.
@@ -173,5 +191,6 @@ sin ingerir a propósito para ver el lint en acción.
 | `editor.js` | Editor Live Preview (CodeMirror 6) |
 | `graph.js` | Vista de grafo (canvas + d3-force), global y local |
 | `app.js` | UI: árbol, navegación, lectura, panel derecho, búsqueda, quick switcher, paleta, init/index/lint |
-| `vendor/` | CodeMirror + d3-force empaquetados en local (sin CDN, funciona offline) |
+| `vendor/` | CodeMirror, d3-force y DOMPurify empaquetados en local |
+| `test/` | Tests de la lógica y la CLI: `node --test` (Node 22+) |
 | `index.html`, `style.css` | Layout y estilos (Tailwind vía CDN) |
