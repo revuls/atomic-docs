@@ -1,10 +1,10 @@
 {
-  "generated": "2026-10-16",
-  "pageCount": 11,
+  "generated": "2026-12-02",
+  "pageCount": 10,
   "pages": [
     {
       "id": "adr-bm25-before-embeddings",
-      "path": "wiki/adr-bm25-before-embeddings.md",
+      "path": "wiki/decisions/adr-bm25-before-embeddings.md",
       "type": "adr",
       "title": "BM25 + índice antes que embeddings",
       "summary": "Decisión de buscar con BM25 sobre título/resumen/tags/cuerpo y un índice generado, sin base vectorial, mientras la wiki tenga menos de ~1.000 páginas.",
@@ -34,7 +34,7 @@
     },
     {
       "id": "con-atomic-notes",
-      "path": "wiki/con-atomic-notes.md",
+      "path": "wiki/concepts/con-atomic-notes.md",
       "type": "concept",
       "title": "Notas atómicas",
       "summary": "Una idea por fichero, con id estable y enlaces explícitos, para que humanos y LLMs carguen solo lo que necesitan.",
@@ -63,7 +63,7 @@
     },
     {
       "id": "con-llm-wiki",
-      "path": "wiki/con-llm-wiki.md",
+      "path": "wiki/concepts/con-llm-wiki.md",
       "type": "concept",
       "title": "LLM Wiki",
       "summary": "Patrón en el que un LLM construye y mantiene una wiki markdown interconectada que acumula conocimiento entre consultas.",
@@ -80,8 +80,8 @@
         "src-karpathy-llm-wiki"
       ],
       "raw": [],
-      "updated": "2026-10-16",
-      "tokens": 240,
+      "updated": "2026-12-02",
+      "tokens": 252,
       "links": [
         "con-atomic-notes",
         "con-rag",
@@ -104,7 +104,7 @@
     },
     {
       "id": "con-progressive-disclosure",
-      "path": "wiki/con-progressive-disclosure.md",
+      "path": "wiki/concepts/con-progressive-disclosure.md",
       "type": "concept",
       "title": "Revelación progresiva de contexto",
       "summary": "Estrategia de lectura por niveles (índice → resumen → página → fuente raw) para que el LLM gaste el mínimo de tokens.",
@@ -121,8 +121,8 @@
         "src-karpathy-llm-wiki"
       ],
       "raw": [],
-      "updated": "2026-10-16",
-      "tokens": 209,
+      "updated": "2026-12-02",
+      "tokens": 216,
       "links": [
         "con-atomic-notes",
         "con-llm-wiki",
@@ -130,9 +130,9 @@
         "src-karpathy-llm-wiki"
       ],
       "backlinks": [
-        "adr-bm25-before-embeddings",
         "con-atomic-notes",
         "con-llm-wiki",
+        "adr-bm25-before-embeddings",
         "moc-llm-wiki",
         "src-karpathy-llm-wiki"
       ],
@@ -140,7 +140,7 @@
     },
     {
       "id": "con-rag",
-      "path": "wiki/con-rag.md",
+      "path": "wiki/concepts/con-rag.md",
       "type": "concept",
       "title": "RAG (Retrieval-Augmented Generation)",
       "summary": "Técnica que recupera fragmentos de documentos en cada consulta y se los pasa al LLM; no acumula conocimiento entre preguntas.",
@@ -165,8 +165,8 @@
         "src-karpathy-llm-wiki"
       ],
       "backlinks": [
-        "adr-bm25-before-embeddings",
         "con-llm-wiki",
+        "adr-bm25-before-embeddings",
         "moc-llm-wiki",
         "src-karpathy-llm-wiki"
       ],
@@ -174,7 +174,7 @@
     },
     {
       "id": "ent-obsidian",
-      "path": "wiki/ent-obsidian.md",
+      "path": "wiki/entities/ent-obsidian.md",
       "type": "entity",
       "title": "Obsidian",
       "summary": "Editor de notas markdown local con enlaces entre notas y vista de grafo; compatible con las wikis de este sistema.",
@@ -197,7 +197,7 @@
     },
     {
       "id": "gde-ingest-a-source",
-      "path": "wiki/gde-ingest-a-source.md",
+      "path": "wiki/guides/gde-ingest-a-source.md",
       "type": "guide",
       "title": "Cómo ingerir una fuente",
       "summary": "Pasos para convertir un documento de raw/ en una página src- y actualizar los conceptos y entidades afectados.",
@@ -210,8 +210,8 @@
         "src-karpathy-llm-wiki"
       ],
       "raw": [],
-      "updated": "2026-10-16",
-      "tokens": 197,
+      "updated": "2026-12-02",
+      "tokens": 236,
       "links": [
         "moc-llm-wiki",
         "con-llm-wiki",
@@ -228,7 +228,7 @@
     },
     {
       "id": "gde-way-of-working",
-      "path": "wiki/gde-way-of-working.md",
+      "path": "wiki/guides/gde-way-of-working.md",
       "type": "guide",
       "title": "Way of working",
       "summary": "How people and LLMs collaborate on this wiki: roles, the loop (capture, ingest, query, file back, lint), cadence, conventions and ready-to-use prompts.",
@@ -239,42 +239,15 @@
       ],
       "sources": [],
       "raw": [],
-      "updated": "2026-10-16",
-      "tokens": 1152,
-      "links": [
-        "moc-home"
-      ],
-      "backlinks": [
-        "moc-home"
-      ],
-      "broken": []
-    },
-    {
-      "id": "moc-home",
-      "path": "wiki/moc-home.md",
-      "type": "moc",
-      "title": "Home",
-      "summary": "Entry point of the wiki: how to work with it and the main maps of content.",
-      "aliases": [],
-      "tags": [
-        "home"
-      ],
-      "sources": [],
-      "raw": [],
-      "updated": "2026-10-16",
-      "tokens": 108,
-      "links": [
-        "gde-way-of-working",
-        "moc-llm-wiki"
-      ],
-      "backlinks": [
-        "gde-way-of-working"
-      ],
+      "updated": "2026-12-02",
+      "tokens": 1307,
+      "links": [],
+      "backlinks": [],
       "broken": []
     },
     {
       "id": "moc-llm-wiki",
-      "path": "wiki/moc-llm-wiki.md",
+      "path": "wiki/maps/moc-llm-wiki.md",
       "type": "moc",
       "title": "Mapa — LLM Wiki",
       "summary": "Punto de entrada al tema LLM Wiki: conceptos, decisiones, guías y fuentes.",
@@ -298,14 +271,13 @@
         "src-karpathy-llm-wiki"
       ],
       "backlinks": [
-        "gde-ingest-a-source",
-        "moc-home"
+        "gde-ingest-a-source"
       ],
       "broken": []
     },
     {
       "id": "src-karpathy-llm-wiki",
-      "path": "wiki/src-karpathy-llm-wiki.md",
+      "path": "wiki/sources/src-karpathy-llm-wiki.md",
       "type": "source",
       "title": "LLM Wiki (gist de Karpathy)",
       "summary": "Propuesta de que un LLM mantenga una wiki markdown enlazada en lugar de hacer RAG sobre documentos crudos en cada pregunta.",
@@ -328,10 +300,10 @@
         "gde-ingest-a-source"
       ],
       "backlinks": [
-        "adr-bm25-before-embeddings",
         "con-llm-wiki",
         "con-progressive-disclosure",
         "con-rag",
+        "adr-bm25-before-embeddings",
         "gde-ingest-a-source",
         "moc-llm-wiki"
       ],

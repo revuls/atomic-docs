@@ -14,9 +14,10 @@ const HELP = `Wiki CLI — LLM Wiki tooling
 
 Usage: node wiki.mjs <command> [args] [--root DIR]
 
-  init [dir] [--upgrade]        Scaffold a new wiki (raw/, wiki/, AGENTS.md, CLAUDE.md, index, log,
-                                home, way of working, tooling). --upgrade rewrites AGENTS.md and
-                                CLAUDE.md with the latest templates (old copies go to .wiki/backup/)
+  init [dir] [--upgrade]        Scaffold a new wiki (raw/, wiki/ with one folder per page type,
+                                AGENTS.md, CLAUDE.md, index, log, way of working, tooling).
+                                --upgrade rewrites AGENTS.md and CLAUDE.md with the latest templates
+                                (old copies go to .wiki/backup/) and runs organize
   search <query> [--k N] [--type T] [--json]
                                 Rank pages for a query: id, summary, snippet, related pages.
                                 Filters inside the query: tag:<tag> type:<type>
@@ -25,7 +26,9 @@ Usage: node wiki.mjs <command> [args] [--root DIR]
   show <id>                     Print a page plus its links and backlinks
   neighbors <id> [--depth N]    Pages linked to/from a page, up to N hops, with summaries
   tags                          Tags in use, with counts
-  new <type> <title>            Create a page from template (${Object.keys(W.TYPES).join(', ')})
+  new <type> <title>            Create a page in its folder, from template (${Object.keys(W.TYPES).join(', ')})
+  organize [--dry-run]          Move every page to the folder of its type (wiki/concepts/, ...), fix
+                                relative links and replace the old moc-home page with index.md
   index                         Rebuild wiki/index.md and ${W.GRAPH_PATH}
   lint [--json]                 Health check (exit code 1 if there are errors)
   log <op> <title> [--note TEXT ...]
@@ -38,7 +41,7 @@ Usage: node wiki.mjs <command> [args] [--root DIR]
 function parseArgs(argv) {
   const positional = [];
   const flags = { note: [] };
-  const BOOLEAN = new Set(['json', 'upgrade', 'help']);
+  const BOOLEAN = new Set(['json', 'upgrade', 'help', 'dry-run']);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith('--')) {
@@ -119,6 +122,53 @@ function writeIndex(root, graph) {
   return { indexFile, graphFile };
 }
 
+function backup(root, file, name) {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const target = path.join(root, '.wiki', 'backup', `${name}.${stamp}`);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.renameSync(file, target);
+  return rel(root, target);
+}
+
+function appendLog(root, op, title, notes) {
+  const file = path.join(wikiDir(root), 'log.md');
+  writeIfMissing(file, W.LOG_TEMPLATE);
+  fs.appendFileSync(file, W.formatLogEntry(op, title, notes));
+  return file;
+}
+
+function organize(root, dryRun) {
+  const { docs, rawFiles } = scan(root);
+  const plan = W.planOrganize(docs, W.buildGraph(docs, rawFiles));
+  const verb = dryRun ? 'would ' : '';
+
+  for (const { from, to, content, changed } of plan.files) {
+    if (from !== to) console.log(`  ${verb}move ${from} -> ${to}`);
+    else console.log(`  ${verb}update links in ${from}`);
+    if (dryRun) continue;
+    const target = path.join(root, to);
+    if (from !== to) {
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.renameSync(path.join(root, from), target);
+      // Drop the folders the move left empty, up to wiki/.
+      for (let dir = path.dirname(path.join(root, from)); dir.startsWith(wikiDir(root) + path.sep); dir = path.dirname(dir)) {
+        if (fs.readdirSync(dir).length) break;
+        fs.rmdirSync(dir);
+      }
+    }
+    if (changed) fs.writeFileSync(target, content);
+  }
+  if (plan.retired) {
+    const saved = dryRun ? '.wiki/backup/' : backup(root, path.join(root, plan.retired), 'moc-home.md');
+    console.log(`  ${verb}retire ${plan.retired}, index.md is the entry point (copy in ${saved})`);
+  }
+  for (const c of plan.conflicts) console.log(`  skipped ${c.from}: ${c.to} already exists`);
+
+  const notes = W.organizeNotes(plan);
+  if (notes.length && !dryRun) appendLog(root, 'refactor', 'Organize pages into folders', notes);
+  return plan.files.length + plan.conflicts.length + (plan.retired ? 1 : 0);
+}
+
 function rel(root, file) {
   return path.relative(root, file) || '.';
 }
@@ -129,26 +179,24 @@ const commands = {
   init(root, [dir], flags) {
     const target = path.resolve(dir || root);
     fs.mkdirSync(path.join(target, W.RAW_DIR, 'assets'), { recursive: true });
-    fs.mkdirSync(path.join(target, W.WIKI_DIR), { recursive: true });
+    for (const type of Object.keys(W.TYPES)) fs.mkdirSync(path.join(target, W.typeDir(type)), { recursive: true });
 
     const created = [];
     const files = {
       'AGENTS.md': W.AGENTS_TEMPLATE,
       'CLAUDE.md': W.CLAUDE_TEMPLATE,
       [`${W.WIKI_DIR}/log.md`]: W.LOG_TEMPLATE,
-      [`${W.WIKI_DIR}/moc-home.md`]: W.homeTemplate(),
-      [`${W.WIKI_DIR}/gde-way-of-working.md`]: W.wayOfWorkingTemplate(),
     };
+    // It may already exist in another folder (older wikis were flat).
+    if (!load(target).pages[W.WAY_OF_WORKING_ID]) {
+      files[W.pagePath('guide', W.WAY_OF_WORKING_ID)] = W.wayOfWorkingTemplate();
+    }
     if (flags.upgrade) {
-      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
       for (const name of ['AGENTS.md', 'CLAUDE.md']) {
         const file = path.join(target, name);
         if (!fs.existsSync(file)) continue;
         if (fs.readFileSync(file, 'utf8') === files[name]) continue;
-        const backup = path.join(target, '.wiki', 'backup', `${name}.${stamp}`);
-        fs.mkdirSync(path.dirname(backup), { recursive: true });
-        fs.renameSync(file, backup);
-        created.push(`${name} (previous copy in ${path.relative(target, backup)})`);
+        created.push(`${name} (previous copy in ${backup(target, file, name)})`);
       }
     }
     for (const [name, content] of Object.entries(files)) {
@@ -165,6 +213,7 @@ const commands = {
     fs.writeFileSync(path.join(bin, 'package.json'), '{ "type": "commonjs" }\n');
     created.push(`${W.BIN_DIR}/`);
 
+    if (flags.upgrade) organize(target, false);
     writeIndex(target, load(target));
     created.push(`${W.WIKI_DIR}/index.md`, W.GRAPH_PATH);
 
@@ -209,6 +258,7 @@ const commands = {
     if (!page) return fail(`No page "${id}". Try: node wiki.mjs search "${id}"`);
     process.stdout.write(fs.readFileSync(path.join(root, page.path), 'utf8').trimEnd() + '\n\n');
     console.log('---');
+    console.log(`path:      ${page.path}`);
     console.log(`links:     ${page.links.join(', ') || '(none)'}`);
     console.log(`backlinks: ${page.backlinks.join(', ') || '(none)'}`);
     if (page.broken.length) console.log(`broken:    ${page.broken.join(', ')}`);
@@ -257,9 +307,17 @@ const commands = {
     const title = titleParts.join(' ');
     if (!W.TYPES[type] || !title) return fail(`usage: new <${Object.keys(W.TYPES).join('|')}> <title>`);
     const tpl = W.pageTemplate(type, title);
-    const file = path.join(wikiDir(root), tpl.filename);
+    const existing = load(root).pages[tpl.id];
+    if (existing) return fail(`[[${tpl.id}]] already exists in ${existing.path}`);
+    const file = path.join(root, W.pagePath(type, tpl.id, fs.existsSync(path.join(root, W.WIKI_DIR))));
     if (!writeIfMissing(file, tpl.content)) return fail(`${rel(root, file)} already exists`);
     console.log(rel(root, file));
+  },
+
+  organize(root, args, flags) {
+    const dryRun = !!flags['dry-run'];
+    if (!organize(root, dryRun)) return console.log('Nothing to organize: every page is in its folder.');
+    if (!dryRun) writeIndex(root, load(root));
   },
 
   index(root) {
@@ -279,9 +337,7 @@ const commands = {
   log(root, [op, ...titleParts], flags) {
     const title = titleParts.join(' ');
     if (!op || !title) return fail('usage: log <op> <title> [--note TEXT ...]');
-    const file = path.join(wikiDir(root), 'log.md');
-    writeIfMissing(file, W.LOG_TEMPLATE);
-    fs.appendFileSync(file, W.formatLogEntry(op, title, flags.note));
+    const file = appendLog(root, op, title, flags.note);
     console.log(`Logged to ${rel(root, file)}`);
   },
 

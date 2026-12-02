@@ -6,7 +6,7 @@ summary: Patrón en el que un LLM construye y mantiene una wiki markdown interco
 aliases: [wiki LLM, knowledge base, base de conocimiento]
 tags: [llm, conocimiento]
 sources: [src-karpathy-llm-wiki]
-updated: 2026-10-16
+updated: 2026-12-02
 ---
 
 # LLM Wiki
@@ -16,7 +16,7 @@ Una base de conocimiento de [[con-atomic-notes|notas atómicas]] que **escribe y
 ## Capas
 
 1. **Raw**: fuentes inmutables (artículos, PDFs, transcripciones).
-2. **Wiki**: páginas atómicas enlazadas con `[[id]]`.
+2. **Wiki**: páginas atómicas enlazadas con `[[id]]`, en una carpeta por tipo. Se entra por [[index]].
 3. **Esquema**: `AGENTS.md`, que define convenciones y flujos.
 
 ## Por qué es eficiente

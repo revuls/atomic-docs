@@ -21,4 +21,5 @@ Se basa en la filosofía "One Concept = One File". Ver `README.md` y `.agent/con
 
 ## Naming Conventions
 - Tipos de documentos: `moc-` (map), `con-` (concept), `ent-` (entity), `gde-` (guide), `ref-` (reference), `adr-` (decision), `syn-` (synthesis), `src-` (source).
+- Carpeta según el tipo, dentro de `wiki/`: `maps/`, `concepts/`, `entities/`, `guides/`, `references/`, `decisions/`, `syntheses/`, `sources/` (`WikiCore.pagePath`). Solo `index.md` (punto de entrada, generado) y `log.md` van sueltos en `wiki/`.
 - Slugs en lowercase y separados por guiones.

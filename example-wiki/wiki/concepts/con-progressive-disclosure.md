@@ -6,14 +6,14 @@ summary: Estrategia de lectura por niveles (índice → resumen → página → 
 aliases: [progressive disclosure, carga progresiva]
 tags: [llm, tokens, busqueda]
 sources: [src-karpathy-llm-wiki]
-updated: 2026-10-16
+updated: 2026-12-02
 ---
 
 # Revelación progresiva de contexto
 
 | Nivel | Qué lee el LLM | Coste aproximado |
 |---|---|---|
-| 1 | `wiki.mjs search` o `index.md` | 200–2.000 tokens |
+| 1 | `wiki/index.md` (y `wiki.mjs search` si la wiki es grande) | 200–2.000 tokens |
 | 2 | 1–3 páginas completas | 300–1.500 tokens |
 | 3 | Vecinos vía `[[links]]` / backlinks | según necesidad |
 | 4 | Fuente en `raw/` | solo si falta detalle |

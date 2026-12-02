@@ -5,7 +5,7 @@ title: Way of working
 summary: How people and LLMs collaborate on this wiki: roles, the loop (capture, ingest, query, file back, lint), cadence, conventions and ready-to-use prompts.
 tags: [process, wiki]
 sources: []
-updated: 2026-10-16
+updated: 2026-12-02
 ---
 
 # Way of working
@@ -13,6 +13,7 @@ updated: 2026-10-16
 The wiki is a **codebase of knowledge**: people curate sources and ask questions, an LLM
 writes and maintains the pages, and the app is the IDE to read, navigate and review it.
 The technical rules for the LLM live in `AGENTS.md`; this page is the human side.
+Everything starts at [[index]]: the catalog of every page, grouped by type.
 
 ## Roles
 
@@ -25,11 +26,12 @@ The technical rules for the LLM live in `AGENTS.md`; this page is the human side
 ## The loop
 
 1. **Capture** — drop the source in `raw/` (PDF, clipped article, meeting notes). Name it
-   `YYYY-MM-DD-topic.ext`. Lint shows it as *not ingested* until step 2.
+   `YYYY-MM-DD-topic.ext` and use subfolders if you like (`raw/articles/`, `raw/meetings/`).
+   Lint shows it as *not ingested* until step 2.
 2. **Ingest** — ask the agent to ingest it (prompt below). Review what it proposes before it
    writes. One source at a time gives the best quality.
-3. **Query** — ask questions. The agent searches the wiki thoroughly (several phrasings, links,
-   sources when needed) and cites pages as `[[id]]`.
+3. **Query** — ask questions. The agent reads `wiki/index.md` first, drills into the relevant
+   pages (then search, links and sources when needed) and cites them as `[[id]]`.
 4. **File back** — when an answer is worth keeping (comparison, analysis, decision), it
    becomes a `syn-` or `adr-` page, so the knowledge compounds.
 5. **Lint** — weekly, open *Lint* in the app and hand the report to the agent (*Copy as prompt*).
@@ -43,16 +45,19 @@ The technical rules for the LLM live in `AGENTS.md`; this page is the human side
 
 ## Which page type?
 
-| Type | Use it for | Example |
-|---|---|---|
-| `moc-` | A hub that organises a topic | moc-billing |
-| `con-` | One idea, defined and explained | con-idempotency |
-| `ent-` | A person, team, product, system or place | ent-payments-api |
-| `gde-` | How to do something, step by step | gde-release-a-version |
-| `ref-` | Facts to look up: specs, tables, limits | ref-api-rate-limits |
-| `adr-` | A decision with context and consequences | adr-use-postgres |
-| `syn-` | A comparison or an answer filed back | syn-postgres-vs-dynamo |
-| `src-` | Summary of one source in `raw/` | src-2026-10-01-kickoff |
+| Type | Folder | Use it for | Example |
+|---|---|---|---|
+| `moc-` | `wiki/maps/` | A hub that organises a topic | moc-billing |
+| `con-` | `wiki/concepts/` | One idea, defined and explained | con-idempotency |
+| `ent-` | `wiki/entities/` | A person, team, product, system or place | ent-payments-api |
+| `gde-` | `wiki/guides/` | How to do something, step by step | gde-release-a-version |
+| `ref-` | `wiki/references/` | Facts to look up: specs, tables, limits | ref-api-rate-limits |
+| `adr-` | `wiki/decisions/` | A decision with context and consequences | adr-use-postgres |
+| `syn-` | `wiki/syntheses/` | A comparison or an answer filed back | syn-postgres-vs-dynamo |
+| `src-` | `wiki/sources/` | Summary of one source in `raw/` | src-2026-10-01-kickoff |
+
+Links use the id, not the path, so moving a page never breaks them. When a folder gets long
+(~20 pages), group it by topic: `wiki/concepts/billing/con-invoice.md`.
 
 ## Writing rules (people and LLM)
 
@@ -67,6 +72,7 @@ The technical rules for the LLM live in `AGENTS.md`; this page is the human side
 
 | Action | How |
 |---|---|
+| Go to the entry point | command palette → *Open index (home)* |
 | Open any page | `Ctrl/Cmd+O` (quick switcher) |
 | Run a command | `Ctrl/Cmd+P` (command palette) |
 | Graph of all pages | `Ctrl/Cmd+G` — click a node to open it |
@@ -90,8 +96,8 @@ the open page: the fastest way to explore its neighbourhood.
 
 **Query**
 
-> Answer from the wiki following the Query workflow in AGENTS.md: search with several phrasings,
-> read every relevant page, follow links as far as needed, cite pages as `[[id]]` and say what
+> Answer from the wiki following the Query workflow in AGENTS.md: start at wiki/index.md, search
+> with several phrasings, read every relevant page, follow links as far as needed, cite pages as `[[id]]` and say what
 > the wiki does not cover. Question: <question>. If the answer is reusable, propose a syn- page.
 
 **Lint**
@@ -100,8 +106,8 @@ the open page: the fastest way to explore its neighbourhood.
 
 **Restructure**
 
-> Read wiki/index.md and .wiki/graph.json. Propose moc- pages for clusters without a hub
-> and pages that should be merged or split. Do not write until I approve.
+> Read wiki/index.md and .wiki/graph.json. Propose moc- pages for clusters without a hub,
+> topic subfolders for long folders, and pages that should be merged or split. Do not write until I approve.
 
 ## Versioning
 
@@ -110,4 +116,4 @@ Every LLM change is then reviewable and reversible.
 
 ## Related
 
-- [[moc-home]]
+- [[index]]

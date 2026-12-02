@@ -115,9 +115,17 @@ function wikiPrefix() {
   return hasWikiDir ? WikiCore.WIKI_DIR + '/' : '';
 }
 
+// Entry point of the wiki.
+function indexPath() {
+  return `${wikiPrefix()}index.md`;
+}
+
 function findDoc(id) {
   id = String(id).toLowerCase();
-  return documents.find(d => d.id.toLowerCase() === id);
+  // Sources in raw/ may share a name with a page (raw/index.md): the wiki wins.
+  const matches = documents.filter(d => d.id.toLowerCase() === id);
+  return matches.find(d => d.path.toLowerCase() === `${wikiPrefix()}${id}.md`) ||
+    matches.find(d => !WikiCore.isRawPath(d.path)) || matches[0];
 }
 
 // Per-viewer UI preferences; storage may be unavailable.
@@ -238,7 +246,7 @@ async function useDirectory(handle) {
   await scanAndRenderDirectory();
 
   // Like Obsidian's homepage: start on the wiki's entry point if there is one.
-  const home = findDoc('moc-home') || findDoc('index');
+  const home = documents.find(d => d.path === indexPath());
   if (home) selectFile(home.path);
 }
 
@@ -1474,14 +1482,14 @@ const commands = [
   { label: 'Navigate forward', hint: '⌘⌥→', icon: 'fa-arrow-right', run: () => navigateHistory(1) },
   { label: 'Search in all pages', hint: '⌘⇧F', icon: 'fa-magnifying-glass', run: () => searchFor(searchInput.value) },
   { label: 'Copy page context for LLM', icon: 'fa-copy', run: () => currentFilePath && copyPageContext() },
-  { label: 'Open home', icon: 'fa-house', run: () => openPage('moc-home') },
+  { label: 'Open index (home)', icon: 'fa-house', run: () => openPage('index') },
   { label: 'Open way of working', icon: 'fa-route', run: () => openPage('gde-way-of-working') },
-  { label: 'Open index', icon: 'fa-list-ul', run: () => openPage('index') },
   { label: 'Open log', icon: 'fa-clock-rotate-left', run: () => openPage('log') },
   { label: 'Rebuild index', icon: 'fa-rotate', run: () => rebuildIndex() },
   { label: 'Lint wiki', icon: 'fa-stethoscope', run: () => openLintModal() },
   { label: 'Init wiki in this folder', icon: 'fa-wand-magic-sparkles', run: () => initWiki() },
-  { label: 'Update AGENTS.md and CLAUDE.md to the latest template', icon: 'fa-file-arrow-up', run: () => updateSchema() },
+  { label: 'Organize pages into folders', icon: 'fa-folder-tree', run: () => organizePages() },
+  { label: 'Update wiki to the latest layout (AGENTS.md, CLAUDE.md, folders)', icon: 'fa-file-arrow-up', run: () => updateSchema() },
   { label: 'Save', hint: '⌘S', icon: 'fa-save', run: () => saveCurrentDoc() },
   { label: 'Delete current page', icon: 'fa-trash', run: () => deleteCurrentDoc() },
   { label: 'Open folder…', icon: 'fa-folder-open', run: () => openFolder() },
@@ -1516,9 +1524,10 @@ async function initWiki() {
       'AGENTS.md': WikiCore.AGENTS_TEMPLATE,
       'CLAUDE.md': WikiCore.CLAUDE_TEMPLATE,
       [`${WikiCore.WIKI_DIR}/log.md`]: WikiCore.LOG_TEMPLATE,
-      [`${WikiCore.WIKI_DIR}/moc-home.md`]: WikiCore.homeTemplate(),
-      [`${WikiCore.WIKI_DIR}/gde-way-of-working.md`]: WikiCore.wayOfWorkingTemplate(),
     };
+    if (!findDoc(WikiCore.WAY_OF_WORKING_ID)) {
+      files[WikiCore.pagePath('guide', WikiCore.WAY_OF_WORKING_ID)] = WikiCore.wayOfWorkingTemplate();
+    }
     for (const [path, content] of Object.entries(files)) {
       if (await fileExists(path)) continue;
       await writeFile(path, content);
@@ -1526,27 +1535,17 @@ async function initWiki() {
     }
     const raw = await directoryHandle.getDirectoryHandle(WikiCore.RAW_DIR, { create: true });
     await raw.getDirectoryHandle('assets', { create: true });
+    const wiki = await directoryHandle.getDirectoryHandle(WikiCore.WIKI_DIR, { create: true });
+    for (const { dir } of Object.values(WikiCore.TYPES)) await wiki.getDirectoryHandle(dir, { create: true });
 
-    // Ship the CLI inside the wiki so agents can search it. Only possible when the
-    // app is served over http(s); from file:// the agent falls back to index.md + grep.
-    try {
-      for (const name of ['wiki.mjs', 'wiki-core.js']) {
-        const res = await fetch(name);
-        if (!res.ok) throw new Error(`${name}: ${res.status}`);
-        await writeFile(`${WikiCore.BIN_DIR}/${name}`, await res.text());
-      }
-      await writeFile(`${WikiCore.BIN_DIR}/package.json`, '{ "type": "commonjs" }\n');
-      created.push(`${WikiCore.BIN_DIR}/`);
-    } catch (e) {
-      console.warn('CLI not installed (serve the app over http to enable it):', e);
-    }
+    if (await installCli()) created.push(`${WikiCore.BIN_DIR}/`);
 
     hasWikiDir = true;
     openFolders.add(WikiCore.WIKI_DIR);
     await scanAndRenderDirectory();
     await rebuildIndex(true);
     showToast(`Wiki initialised: ${created.join(', ') || 'nothing new'}`);
-    const start = findDoc('gde-way-of-working') || findDoc('moc-home') || findDoc('agents');
+    const start = findDoc('index');
     if (start) selectFile(start.path);
   } catch (e) {
     console.error(e);
@@ -1554,47 +1553,162 @@ async function initWiki() {
   }
 }
 
-// Rewrite AGENTS.md / CLAUDE.md with the current templates, keeping the old copies.
+// Ship the CLI inside the wiki so agents can search it. Only possible when the
+// app is served over http(s); from file:// the agent falls back to index.md + grep.
+async function installCli() {
+  try {
+    const sources = [];
+    for (const name of ['wiki.mjs', 'wiki-core.js']) {
+      const res = await fetch(name);
+      if (!res.ok) throw new Error(`${name}: ${res.status}`);
+      sources.push([name, await res.text()]);
+    }
+    for (const [name, text] of sources) await writeFile(`${WikiCore.BIN_DIR}/${name}`, text);
+    await writeFile(`${WikiCore.BIN_DIR}/package.json`, '{ "type": "commonjs" }\n');
+    return true;
+  } catch (e) {
+    console.warn('CLI not installed (serve the app over http to enable it):', e);
+    return false;
+  }
+}
+
+function backupPath(name) {
+  return `.wiki/backup/${name}.${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}`;
+}
+
+// Write pending edits and read the folder again, so bulk operations work on what is on disk.
+async function syncWithDisk() {
+  clearTimeout(indexTimeout);
+  if (autosaveTimeout) {
+    clearTimeout(autosaveTimeout);
+    autosaveTimeout = null;
+    await saveCurrentDoc(true);
+    clearTimeout(indexTimeout);
+  }
+  await scanAndRenderDirectory();
+}
+
+// Bring an older wiki up to date: schema templates (keeping the old copies), CLI and folders.
 async function updateSchema() {
   if (!directoryHandle) return;
-  if (!confirm('Replace AGENTS.md and CLAUDE.md with the latest templates?\n\nThe current versions are saved in .wiki/backup/.')) return;
+  if (!confirm('Update this wiki to the latest layout?\n\n' +
+    '• AGENTS.md and CLAUDE.md are replaced with the latest templates (current versions saved in .wiki/backup/).\n' +
+    '• Pages move to the folder of their type (wiki/concepts/, wiki/entities/…).\n' +
+    '• index.md becomes the entry point and replaces moc-home.')) return;
   try {
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    await syncWithDisk();
     const templates = { 'AGENTS.md': WikiCore.AGENTS_TEMPLATE, 'CLAUDE.md': WikiCore.CLAUDE_TEMPLATE };
     const changed = [];
     for (const [path, content] of Object.entries(templates)) {
       const doc = documents.find(d => d.path === path);
       if (doc && doc.content === content) continue;
-      if (doc) await writeFile(`.wiki/backup/${path}.${stamp}`, doc.content);
+      if (doc) await writeFile(backupPath(path), doc.content);
       await writeFile(path, content);
       changed.push(path);
     }
+    await installCli();
     await scanAndRenderDirectory();
-    if (currentFilePath && changed.includes(currentFilePath)) selectFile(currentFilePath, { fromHistory: true });
-    showToast(changed.length ? `Updated ${changed.join(' and ')} (old copies in .wiki/backup/)` : 'Already up to date');
+    if (currentFilePath && changed.includes(currentFilePath)) await selectFile(currentFilePath, { fromHistory: true });
+
+    const plan = WikiCore.planOrganize(documents, graph);
+    await applyOrganize(plan);
+    await rebuildIndex(true);
+    const done = [...changed, ...WikiCore.organizeNotes(plan)];
+    showToast(done.length ? `Updated: ${done.join(' · ')}` : 'Already up to date');
   } catch (e) {
     console.error(e);
-    showToast('Error updating the schema files.');
+    await scanAndRenderDirectory();
+    showToast('Error updating the wiki.');
+  }
+}
+
+async function organizePages() {
+  if (!directoryHandle) return;
+  if (!hasWikiDir) return showToast('This folder is not a wiki yet: run Init Wiki first.');
+  try {
+    await syncWithDisk();
+    const plan = WikiCore.planOrganize(documents, graph);
+    const moves = plan.files.filter(f => f.from !== f.to);
+    const skipped = plan.conflicts.length ? `${plan.conflicts.length} page(s) skipped: the destination already exists` : '';
+    if (!plan.files.length && !plan.retired) return showToast(skipped || 'Every page is already in its folder');
+
+    const lines = moves.slice(0, 12).map(f => `${f.from} → ${f.to}`);
+    if (moves.length > 12) lines.push(`…and ${moves.length - 12} more`);
+    if (plan.retired) lines.push(`${plan.retired} → replaced by index.md (copy in .wiki/backup/)`);
+    if (skipped) lines.push(skipped);
+    if (!confirm(`Organize pages into folders?\n\n${lines.join('\n')}`)) return;
+
+    await applyOrganize(plan);
+    await rebuildIndex(true);
+    showToast(WikiCore.organizeNotes(plan).join(' · ') || 'Links updated');
+  } catch (e) {
+    console.error(e);
+    await scanAndRenderDirectory();
+    showToast('Error organizing pages.');
+  }
+}
+
+// Each page is written in its new folder before the old file is removed.
+async function applyOrganize({ files, retired }) {
+  if (!files.length && !retired) return;
+  const openPath = currentFilePath;
+  const moved = new Map();
+  for (const { from, to, content, changed } of files) {
+    // Unchanged pages are copied byte by byte
+    await writeFile(to, changed ? content : await (await getFileHandleByPath(from)).getFile());
+    if (from === to) continue;
+    moved.set(from, to);
+    await removeFile(from);
+  }
+  if (retired) {
+    await writeFile(backupPath('moc-home.md'), await (await getFileHandleByPath(retired)).getFile());
+    await removeFile(retired);
+    moved.set(retired, indexPath());
+  }
+
+  const notes = WikiCore.organizeNotes({ files, retired });
+  if (notes.length) {
+    const logPath = `${WikiCore.WIKI_DIR}/log.md`;
+    const log = await fileExists(logPath) ? await (await (await getFileHandleByPath(logPath)).getFile()).text() : WikiCore.LOG_TEMPLATE;
+    await writeFile(logPath, log + WikiCore.formatLogEntry('refactor', 'Organize pages into folders', notes));
+  }
+
+  navHistory = navHistory.map(path => moved.get(path) || path);
+  currentDoc = null;
+  currentFilePath = null;
+  await scanAndRenderDirectory();
+  const reopen = openPath && (moved.get(openPath) || openPath);
+  if (reopen && fileIndex.has(reopen)) await selectFile(reopen, { fromHistory: true });
+  else showMain('empty');
+}
+
+// Deletes a file and the folders it leaves empty, up to wiki/.
+async function removeFile(path) {
+  const parts = path.split('/');
+  await (await getParentHandle(path)).removeEntry(parts.pop());
+  while (parts.length > 1) {
+    const parent = await getParentHandle(parts.join('/'));
+    try { await parent.removeEntry(parts.pop()); } catch { return; } // Not empty
   }
 }
 
 async function rebuildIndex(silent = false) {
   if (!directoryHandle || !graph) return;
   try {
-    const indexPath = `${wikiPrefix()}index.md`;
+    const path = indexPath();
     const indexContent = WikiCore.renderIndex(graph);
-    const handle = await writeFile(indexPath, indexContent);
+    const handle = await writeFile(path, indexContent);
     await writeFile(WikiCore.GRAPH_PATH, JSON.stringify(WikiCore.graphToJSON(graph), null, 2) + '\n');
 
-    const existing = documents.find(d => d.path === indexPath);
+    const existing = documents.find(d => d.path === path);
     if (existing) {
       existing.content = indexContent;
-      if (currentFilePath === indexPath) {
+      if (currentFilePath === path) {
         editor.replaceDoc(indexContent);
         renderPreview(indexContent);
       }
     } else {
-      documents.push({ id: 'index', name: 'index.md', path: indexPath, handle, content: indexContent });
+      documents.push({ id: 'index', name: 'index.md', path, handle, content: indexContent });
       await scanAndRenderDirectory();
     }
     if (!silent) showToast(`Index rebuilt: ${Object.keys(graph.pages).length} pages`);
@@ -1606,7 +1720,7 @@ async function rebuildIndex(silent = false) {
 
 // Keep index.md fresh while editing, but only in folders that already have one.
 function scheduleIndexRebuild() {
-  if (!findDoc('index')) return;
+  if (!documents.some(d => d.path === indexPath())) return;
   clearTimeout(indexTimeout);
   indexTimeout = setTimeout(() => rebuildIndex(true), 3000);
 }
@@ -1675,7 +1789,7 @@ function updateNewFilePreview() {
   const def = WikiCore.TYPES[type];
   document.getElementById('newFileTypeHint').innerText = def ? def.hint : 'A markdown file without frontmatter.';
   document.getElementById('newFilePreview').innerText =
-    wikiPrefix() + (def ? WikiCore.pageTemplate(type, title).filename : `${WikiCore.slugify(title)}.md`);
+    def ? WikiCore.pagePath(type, WikiCore.pageTemplate(type, title).id, hasWikiDir) : `${wikiPrefix()}${WikiCore.slugify(title)}.md`;
 }
 typeSelect.addEventListener('change', updateNewFilePreview);
 document.getElementById('newFileName').addEventListener('input', updateNewFilePreview);
@@ -1690,7 +1804,7 @@ function openNewFileModal(title = '', type = null) {
   if (type !== null) typeSelect.value = type;
   document.getElementById('newFileName').value = title;
   document.getElementById('newFileName').focus();
-  document.getElementById('modalFolderName').innerText = directoryHandle.name + '/' + wikiPrefix();
+  document.getElementById('modalFolderName').innerText = directoryHandle.name + '/';
   updateNewFilePreview();
 }
 
@@ -1706,8 +1820,10 @@ async function createNewFile() {
   const type = typeSelect.value;
   const tpl = WikiCore.TYPES[type]
     ? WikiCore.pageTemplate(type, title)
-    : { filename: `${WikiCore.slugify(title)}.md`, content: `# ${title}\n\n` };
-  const path = wikiPrefix() + tpl.filename;
+    : { id: WikiCore.slugify(title), content: `# ${title}\n\n` };
+  const path = WikiCore.TYPES[type] ? WikiCore.pagePath(type, tpl.id, hasWikiDir) : `${wikiPrefix()}${tpl.id}.md`;
+  const duplicate = graph && graph.pages[tpl.id];
+  if (duplicate) return showToast(`${tpl.id} already exists in ${duplicate.path}`);
 
   try {
       if (await fileExists(path)) return showToast(`${path} already exists.`);

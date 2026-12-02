@@ -15,11 +15,16 @@ mi-wiki/
 ├── raw/                 # Fuentes inmutables (PDF, artículos, transcripciones). El LLM no las edita
 │   └── assets/
 ├── wiki/                # Páginas atómicas mantenidas por el LLM
-│   ├── moc-home.md      # Punto de entrada (la app lo abre al cargar la carpeta)
-│   ├── gde-way-of-working.md  # Cómo trabajan personas y LLM: roles, ciclo, cadencia, prompts
-│   ├── index.md         # Generado: una línea por página (id — summary · tags · tokens)
+│   ├── index.md         # PUNTO DE ENTRADA. Generado: catálogo por tipo, una línea por página
 │   ├── log.md           # Append-only: "## [2026-10-16] ingest | Título"
-│   ├── moc-*.md  con-*.md  ent-*.md  gde-*.md  ref-*.md  adr-*.md  syn-*.md  src-*.md
+│   ├── maps/            # moc-*  mapas de un tema
+│   ├── concepts/        # con-*  una idea
+│   ├── entities/        # ent-*  persona, producto, sistema, lugar
+│   ├── guides/          # gde-*  cómo hacer algo (incluye gde-way-of-working)
+│   ├── references/      # ref-*  datos, tablas, specs
+│   ├── decisions/       # adr-*  decisiones
+│   ├── syntheses/       # syn-*  comparativas y respuestas archivadas
+│   └── sources/         # src-*  resumen de cada fuente de raw/
 └── .wiki/
     ├── graph.json       # Generado: links, backlinks, summary y tokens de cada página
     └── bin/wiki.mjs     # CLI de búsqueda para agentes (Node 18+, sin dependencias)
@@ -29,16 +34,21 @@ Cada página lleva frontmatter con un `summary` de una frase y `aliases` (sinón
 traducciones): es lo que permite al LLM decidir qué abrir leyendo el índice y encontrar la página
 aunque la pregunta use otras palabras (**revelación progresiva**: índice → resumen → página → raw).
 
+**Carpetas.** El `type` de la página decide su carpeta; en `wiki/` solo quedan sueltos `index.md` y
+`log.md`. Los enlaces usan el id (`[[con-rag]]`), no la ruta, así que mover una página no los rompe.
+Cuando una carpeta crece (~20 páginas) se agrupa por tema: `wiki/concepts/billing/con-invoice.md`,
+y el índice muestra cada tema como subsección.
+
 ## Qué dice AGENTS.md (resumen)
 
-- **Reglas de oro**: `raw/` es de solo lectura, buscar antes de escribir, toda afirmación citada,
-  un concepto por fichero, no tocar ficheros generados, pedir permiso para borrar/fusionar,
+- **Reglas de oro**: empezar por `wiki/index.md`, `raw/` es de solo lectura, buscar antes de escribir, toda afirmación citada,
+  un concepto por fichero en la carpeta de su tipo, no tocar ficheros generados, pedir permiso para borrar/fusionar,
   escribir en el idioma de la wiki.
 - **Ingesta**: comprobar → leer entera → explorar la wiki → **proponer plan de ficheros** y esperar
-  OK → escribir → conectar → `index` + `lint` + `log` → informe. Tabla de qué crear: siempre un
+  OK → escribir → conectar → `lint` + `index` + `log` → informe. Tabla de qué crear: siempre un
   `src-` por fichero de `raw/`; `ent-`/`con-`/`ref-`/`gde-`/`adr-`/`syn-`/`moc-` según el contenido;
   y actualizar las páginas existentes afectadas.
-- **Búsqueda** sin límites fijos: varias búsquedas con sinónimos y traducciones, filtros, `grep`
+- **Búsqueda** sin límites fijos: primero el índice, después varias búsquedas con sinónimos y traducciones, filtros, `grep`
   para cadenas exactas, leer todo lo relevante, seguir enlaces los saltos necesarios, ir a la
   fuente cuando hace falta, parar cuando las búsquedas no aportan nada nuevo.
 - **Lint** en dos pasadas: mecánica (cada código con su arreglo) y semántica (contradicciones,
@@ -50,7 +60,7 @@ listas de tareas y subagentes para fuentes largas.
 
 ## Way of working
 
-*Init Wiki* (o `wiki.mjs init`) crea `wiki/gde-way-of-working.md`, la guía para personas:
+*Init Wiki* (o `wiki.mjs init`) crea `wiki/guides/gde-way-of-working.md`, la guía para personas:
 
 - **Roles**: la persona cura fuentes, pregunta y revisa; el LLM escribe y mantiene; la app sirve
   para leer, navegar y revisar.
@@ -63,11 +73,12 @@ Es una página más de la wiki: edítala para adaptarla a tu equipo.
 
 ## Cómo encuentra la información el LLM
 
-1. `node .wiki/bin/wiki.mjs search "pregunta"` → ranking BM25 (título ×3, resumen/tags ×2,
+1. Lee `wiki/index.md`, el catálogo con una línea por página, y elige qué abrir.
+2. Si la wiki es grande o el índice no basta, `node .wiki/bin/wiki.mjs search "pregunta"` → ranking BM25 (título ×3, resumen/tags ×2,
    cuerpo ×1, sin acentos, expansión por prefijo) con resumen, fragmento y páginas vecinas.
    Coste típico: 300–800 tokens, frente a leer la wiki entera.
-2. Abre solo 1–3 páginas y sigue `[[links]]` un salto si hace falta.
-3. Las respuestas valiosas se archivan como `syn-` para que el conocimiento se acumule.
+3. Abre las páginas relevantes y sigue sus `[[links]]` hasta donde haga falta.
+4. Las respuestas valiosas se archivan como `syn-` para que el conocimiento se acumule.
 
 `wiki.mjs context "pregunta" --budget 4000` empaqueta las mejores páginas dentro de un
 presupuesto de tokens; en la app, el botón **Copy LLM context** de la búsqueda hace lo mismo
@@ -104,10 +115,12 @@ El editor se comporta como Obsidian:
 
 Además:
 
-- **New Page**: elige tipo y título; crea `wiki/<prefijo><slug>.md` con plantilla y frontmatter.
+- **New Page**: elige tipo y título; crea `wiki/<carpeta del tipo>/<prefijo><slug>.md` con plantilla y frontmatter.
 - **Search**: búsqueda con ranking y **Copy LLM context**.
 - **Index**: regenera `index.md` y `graph.json` (también se hace solo al guardar).
-- **Lint**: enlaces rotos, huérfanas, sin summary, fuentes raw sin ingerir, páginas obsoletas
+- **Organize pages into folders** (paleta): mueve cada página a la carpeta de su tipo, corrige los
+  enlaces relativos e imágenes y lo registra en el log.
+- **Lint**: enlaces rotos, huérfanas, páginas fuera de su carpeta, sin summary, fuentes raw sin ingerir, páginas obsoletas
   respecto a sus fuentes, páginas "deseadas". **Copy as prompt** se lo pasa a tu agente.
 
 ### CLI (agentes)
@@ -120,16 +133,24 @@ node wiki.mjs init ~/mi-wiki
 node .wiki/bin/wiki.mjs search "rate limiting"
 ```
 
-Comandos: `init`, `search`, `context`, `show`, `neighbors`, `tags`, `new`, `index`, `lint`,
+Comandos: `init`, `search`, `context`, `show`, `neighbors`, `tags`, `new`, `organize`, `index`, `lint`,
 `log`, `stats` (`node wiki.mjs --help`). `lint` sale con código 1 si hay errores, útil en CI.
 
-### Actualizar el esquema de una wiki existente
+### Actualizar una wiki existente
 
-`AGENTS.md` y `CLAUDE.md` evolucionan con el sistema. Para traer la última versión (la anterior se
-guarda en `.wiki/backup/`), en la paleta de comandos usa *Update AGENTS.md and CLAUDE.md*, o:
+En la paleta de comandos usa *Update wiki to the latest layout*, o la CLI. Trae las últimas versiones
+de `AGENTS.md`, `CLAUDE.md` y la CLI, mueve las páginas sueltas a sus carpetas y sustituye la antigua
+`moc-home` por `index.md`. Lo reemplazado se guarda en `.wiki/backup/`. Si habías convertido
+`moc-home` en algo más que una lista de mapas, se conserva en `wiki/maps/`.
 
 ```bash
 node wiki.mjs init ~/mi-wiki --upgrade
+```
+
+Para ver antes qué páginas se moverían:
+
+```bash
+node wiki.mjs organize --dry-run --root ~/mi-wiki
 ```
 
 ### Flujo típico con un agente
@@ -137,7 +158,7 @@ node wiki.mjs init ~/mi-wiki --upgrade
 1. Deja un documento en `raw/`.
 2. Pide: *"Ingiere raw/informe.pdf siguiendo AGENTS.md"*. El agente crea `src-informe`,
    actualiza los conceptos/entidades afectados, regenera el índice y registra en el log.
-3. Pregunta lo que quieras: el agente busca con `wiki.mjs search` y cita `[[ids]]`.
+3. Pregunta lo que quieras: el agente parte de `wiki/index.md`, amplía con `wiki.mjs search` y cita `[[ids]]`.
 4. De vez en cuando: *"Haz lint de la wiki"*.
 
 `example-wiki/` es una wiki de ejemplo (sobre este mismo patrón) con un enlace roto y una fuente
@@ -147,7 +168,7 @@ sin ingerir a propósito para ver el lint en acción.
 
 | Fichero | Rol |
 |---|---|
-| `wiki-core.js` | Lógica compartida navegador/CLI: frontmatter, grafo, BM25, lint, plantillas, índice |
+| `wiki-core.js` | Lógica compartida navegador/CLI: frontmatter, grafo, BM25, lint, plantillas, índice, carpetas |
 | `wiki.mjs` | CLI para agentes |
 | `editor.js` | Editor Live Preview (CodeMirror 6) |
 | `graph.js` | Vista de grafo (canvas + d3-force), global y local |

@@ -4,8 +4,8 @@ Este documento ayuda a los agentes IA (como Antigravity) a entender la arquitect
 El sistema implementa el patrón LLM Wiki (ver `README.md`).
 
 ## Componentes Clave
-- `wiki-core.js`: Lógica pura compartida entre navegador (`window.WikiCore`) y CLI (`require`): parseo de frontmatter, extracción de `[[links]]`, grafo con backlinks, búsqueda BM25, lint, `renderIndex`, plantillas (`AGENTS_TEMPLATE`, `pageTemplate`). Sin dependencias.
-- `wiki.mjs`: CLI para agentes (`init`, `search`, `context`, `show`, `new`, `index`, `lint`, `log`, `stats`). `init` se copia a sí misma a `<wiki>/.wiki/bin/`.
+- `wiki-core.js`: Lógica pura compartida entre navegador (`window.WikiCore`) y CLI (`require`): parseo de frontmatter, extracción de `[[links]]`, grafo con backlinks, búsqueda BM25, lint, `renderIndex`, disposición en carpetas (`TYPES[*].dir`, `pagePath`, `planOrganize`), plantillas (`AGENTS_TEMPLATE`, `pageTemplate`). Sin dependencias.
+- `wiki.mjs`: CLI para agentes (`init`, `search`, `context`, `show`, `new`, `organize`, `index`, `lint`, `log`, `stats`). `init` se copia a sí misma a `<wiki>/.wiki/bin/`.
 - `editor.js`: Editor Live Preview tipo Obsidian sobre CodeMirror 6 (`window.WikiEditor.create`). Extiende el parser markdown con nodos `Frontmatter` y `WikiLink`; las decoraciones ocultan la sintaxis salvo donde está el cursor.
 - `graph.js`: `window.GraphView` (canvas + d3-force) para el grafo global y el local.
 - `vendor/codemirror.bundle.js`: CodeMirror + d3-force empaquetados como `window.CM` (ver `vendor/README.md`).
@@ -19,7 +19,9 @@ El sistema implementa el patrón LLM Wiki (ver `README.md`).
 - **Navegación**: `tryNavigate()` busca el id; si no existe y tiene prefijo conocido, abre el modal New Page prellenado. `selectFile()` mantiene `navHistory` (atrás/adelante).
 - **Editor**: `editor.setDoc()` al abrir; `onChange` → `handleEditorChange()` actualiza el documento en memoria y programa el autoguardado. `editor.refresh()` tras `refreshGraph()` para repintar enlaces rotos.
 - **Atajos** (fase de captura en `document`): ⌘S guardar, ⌘O quick switcher, ⌘P paleta, ⌘G grafo, ⌘E lectura/edición, ⌘⌥←/→ historial.
-- **Wiki ops**: `initWiki()`, `rebuildIndex()`, `openLintModal()`, `copySearchContext()`.
+- **Punto de entrada**: `wiki/index.md` (`indexPath()`), generado por `renderIndex`. La app lo abre al cargar la carpeta y los agentes lo leen primero. No hay página `moc-home`.
+- **Carpetas**: cada página va en `wiki/<TYPES[type].dir>/`, con subcarpetas de tema opcionales. `planOrganize()` calcula los movimientos sin escribir; la CLI (`organize`) y la app (`applyOrganize()`) los aplican. Lint avisa con `misplaced`.
+- **Wiki ops**: `initWiki()`, `updateSchema()`, `organizePages()`, `rebuildIndex()`, `openLintModal()`, `copySearchContext()`.
 
 ## Consideraciones de Diseño
 - "Local-first". No hay backend; los ficheros markdown en disco son la fuente de verdad.

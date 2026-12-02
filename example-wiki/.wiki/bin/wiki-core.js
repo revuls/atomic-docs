@@ -9,16 +9,16 @@
 
   // --- 1. CONVENTIONS ---
 
-  // Order here is the order of sections in index.md.
+  // Order here is the order of sections in index.md. `dir` is the folder inside wiki/.
   const TYPES = {
-    moc:       { prefix: 'moc-', label: 'Maps of Content', hint: 'Hub pages that organise a topic' },
-    concept:   { prefix: 'con-', label: 'Concepts', hint: 'One idea, defined and explained' },
-    entity:    { prefix: 'ent-', label: 'Entities', hint: 'A person, product, team, system or place' },
-    guide:     { prefix: 'gde-', label: 'Guides', hint: 'How to do something, step by step' },
-    reference: { prefix: 'ref-', label: 'References', hint: 'Facts, specs, tables, APIs' },
-    adr:       { prefix: 'adr-', label: 'Decisions', hint: 'A decision, its context and consequences' },
-    synthesis: { prefix: 'syn-', label: 'Syntheses', hint: 'Comparisons and answers filed back from queries' },
-    source:    { prefix: 'src-', label: 'Sources', hint: 'Summary of one raw source' },
+    moc:       { prefix: 'moc-', dir: 'maps', label: 'Maps of Content', hint: 'Hub pages that organise a topic' },
+    concept:   { prefix: 'con-', dir: 'concepts', label: 'Concepts', hint: 'One idea, defined and explained' },
+    entity:    { prefix: 'ent-', dir: 'entities', label: 'Entities', hint: 'A person, product, team, system or place' },
+    guide:     { prefix: 'gde-', dir: 'guides', label: 'Guides', hint: 'How to do something, step by step' },
+    reference: { prefix: 'ref-', dir: 'references', label: 'References', hint: 'Facts, specs, tables, APIs' },
+    adr:       { prefix: 'adr-', dir: 'decisions', label: 'Decisions', hint: 'A decision, its context and consequences' },
+    synthesis: { prefix: 'syn-', dir: 'syntheses', label: 'Syntheses', hint: 'Comparisons and answers filed back from queries' },
+    source:    { prefix: 'src-', dir: 'sources', label: 'Sources', hint: 'Summary of one raw source' },
   };
 
   // Files that describe the wiki rather than being part of it.
@@ -31,6 +31,8 @@
   const RAW_DIR = 'raw';
   const BIN_DIR = '.wiki/bin';
   const GRAPH_PATH = '.wiki/graph.json';
+  const WAY_OF_WORKING_ID = 'gde-way-of-working'; // Linked from the top of index.md
+  const LEGACY_HOME_ID = 'moc-home'; // Entry point of older wikis, replaced by index.md
 
   function today() {
     return new Date().toISOString().slice(0, 10);
@@ -84,6 +86,25 @@
       if (id.startsWith(def.prefix)) return type;
     }
     return null;
+  }
+
+  // Folder of a page type, from the wiki root: wiki/concepts, wiki/entities...
+  function typeDir(type) {
+    return TYPES[type] ? `${WIKI_DIR}/${TYPES[type].dir}` : WIKI_DIR;
+  }
+
+  // Where a new page goes. Folders that are not a wiki yet (no wiki/) stay flat.
+  function pagePath(type, id, inWiki = true) {
+    return inWiki ? `${typeDir(type)}/${id}.md` : `${id}.md`;
+  }
+
+  // Pages in wiki/ live in the folder of their type, optionally in topic subfolders.
+  function isMisplaced(page) {
+    return page.path.startsWith(`${WIKI_DIR}/`) && !!TYPES[page.type] && !page.path.startsWith(`${typeDir(page.type)}/`);
+  }
+
+  function dirname(path) {
+    return path.split('/').slice(0, -1).join('/');
   }
 
   function estimateTokens(text) {
@@ -204,7 +225,8 @@
       pages[id] = {
         id,
         path: doc.path,
-        type: data.type || typeFromId(id),
+        // An unknown `type:` ("decision" for adr) falls back to the one of the id prefix.
+        type: TYPES[data.type] ? data.type : typeFromId(id) || data.type || null,
         title: data.title || firstHeading(body) || id,
         summary: data.summary || '',
         aliases: asList(data.aliases),
@@ -469,10 +491,14 @@
       if (!page.hasFrontmatter) add('warn', 'no-frontmatter', page.id, 'Missing YAML frontmatter.');
       if (!page.summary) add('warn', 'no-summary', page.id, 'Missing `summary:` — the index and search rely on it.');
       if (!page.type) add('warn', 'no-type', page.id, 'No `type:` and no known prefix (con-, ent-, src-...).');
-      if (!page.backlinks.length && page.type !== 'moc') {
+      if (isMisplaced(page)) {
+        add('warn', 'misplaced', page.id, `${page.path} should be in ${typeDir(page.type)}/. Run \`organize\` to move it.`);
+      }
+      const linkedFromIndex = page.type === 'moc' || page.id === WAY_OF_WORKING_ID;
+      if (!page.backlinks.length && !linkedFromIndex) {
         add('warn', 'orphan', page.id, 'No page links here. Link it from a related page or a MOC.');
       }
-      if (!page.links.length) add('info', 'dead-end', page.id, 'Links to nothing. Add a "Related" section.');
+      if (!page.links.length && page.id !== WAY_OF_WORKING_ID) add('info', 'dead-end', page.id, 'Links to nothing. Add a "Related" section.');
       if (page.type === 'source' && !page.raw.length) {
         add('info', 'source-without-raw', page.id, 'Source page without `raw:` path to the original.');
       }
@@ -511,34 +537,154 @@
 
   // --- 6. GENERATED FILES ---
 
+  // index.md is the entry point of the wiki: the catalog people and LLMs read first.
   function renderIndex(graph) {
     const groups = groupByType(graph);
     const pages = Object.values(graph.pages);
     const totalTokens = pages.reduce((n, p) => n + p.tokens, 0);
+    const start = [];
+    if (graph.pages[WAY_OF_WORKING_ID]) start.push(`New here? Read [[${WAY_OF_WORKING_ID}]].`);
+    start.push('Recent changes: [[log]].');
     const lines = [
       '# Wiki Index',
       '',
+      `Entry point of the wiki: every page, grouped by type. ${start.join(' ')}`,
+      '',
       `> Generated ${today()} · ${pages.length} pages · ~${totalTokens} tokens total. Do not edit by hand: rebuild it with the app or \`node ${BIN_DIR}/wiki.mjs index\`.`,
       '>',
-      '> **LLM: read this file first.** Open every page whose summary or aliases look relevant, then follow their [[links]] as far as the question needs. Each line: `[[id]] — summary · aka aliases · tags · size`.',
+      '> **LLM: read this file first.** Open every page whose summary or aliases look relevant, then follow their links as far as the question needs. Each line: `[[id]] — summary · aka aliases · tags · sources · updated · size`. A page is at `<folder of its section>/<id>.md` unless its line says otherwise.',
       '',
     ];
 
-    const labels = { ...Object.fromEntries(Object.entries(TYPES).map(([k, v]) => [k, v.label])), other: 'Other' };
+    const entry = (p, dir) => {
+      const meta = [];
+      if (p.aliases.length) meta.push(`aka ${p.aliases.join(', ')}`);
+      if (p.tags.length) meta.push(p.tags.join(', '));
+      if (p.sources.length) meta.push(`${p.sources.length} source${p.sources.length > 1 ? 's' : ''}`);
+      if (p.updated) meta.push(p.updated);
+      meta.push(`${p.tokens} tkn`);
+      if (p.path !== `${dir}/${p.id}.md`) meta.push(`\`${p.path}\``);
+      return `- [[${p.id}]] — ${summaryOf(p) || '_(no summary)_'} · ${meta.join(' · ')}`;
+    };
+
     for (const [type, list] of Object.entries(groups)) {
       if (!list.length) continue;
-      lines.push(`## ${labels[type]} (${list.length})`, '');
+      const base = TYPES[type] ? typeDir(type) : null;
+      const inBase = base && list.some(p => p.path.startsWith(`${base}/`));
+      lines.push(`## ${TYPES[type] ? TYPES[type].label : 'Other'} (${list.length})${inBase ? ` — \`${base}/\`` : ''}`, '');
+
+      // Pages in topic subfolders (wiki/concepts/billing/) get their own subsection.
+      const topics = new Map();
+      const direct = [];
       for (const p of list) {
-        const meta = [];
-        if (p.aliases.length) meta.push(`aka ${p.aliases.join(', ')}`);
-        if (p.tags.length) meta.push(p.tags.join(', '));
-        meta.push(`${p.tokens} tkn`);
-        const summary = summaryOf(p) || '_(no summary)_';
-        lines.push(`- [[${p.id}]] — ${summary} · ${meta.join(' · ')}`);
+        const dir = dirname(p.path);
+        if (!base || !dir.startsWith(`${base}/`)) { direct.push(p); continue; }
+        if (!topics.has(dir)) topics.set(dir, []);
+        topics.get(dir).push(p);
       }
-      lines.push('');
+      if (direct.length) lines.push(...direct.map(p => entry(p, base)), '');
+      for (const dir of [...topics.keys()].sort()) {
+        const inTopic = topics.get(dir);
+        lines.push(`### ${dir.slice(base.length + 1)} (${inTopic.length}) — \`${dir}/\``, '', ...inTopic.map(p => entry(p, dir)), '');
+      }
     }
     return lines.join('\n');
+  }
+
+  // --- 7. FOLDER LAYOUT ---
+
+  const CODE_RE = /(```[\s\S]*?```|`[^`\n]*`)/;
+
+  function mapOutsideCode(text, fn) {
+    return text.split(CODE_RE).map((part, i) => (i % 2 ? part : fn(part))).join('');
+  }
+
+  function relativePath(fromDir, to) {
+    const a = fromDir ? fromDir.split('/') : [];
+    const b = to.split('/');
+    let i = 0;
+    while (i < a.length && i < b.length - 1 && a[i] === b[i]) i++;
+    return [...a.slice(i).map(() => '..'), ...b.slice(i)].join('/');
+  }
+
+  // [[ids]] survive a move; relative links and images (`](../raw/assets/x.png)`) do not.
+  function rebaseLinks(text, from, to, moves) {
+    const rebase = (url) => {
+      if (!url || /^([a-z][a-z0-9+.-]*:|\/|#)/i.test(url)) return url;
+      const [, target, suffix] = /^([^#?]*)(.*)$/.exec(url);
+      let decoded = target;
+      try { decoded = decodeURI(target); } catch { /* keep it as written */ }
+      const encode = (path) => (decoded === target ? path : encodeURI(path));
+
+      // Some editors write links from the root of the folder instead.
+      if (/^(raw|wiki)\//.test(decoded)) return moves.has(decoded) ? encode(moves.get(decoded)) + suffix : url;
+
+      const parts = from.split('/').slice(0, -1);
+      for (const part of decoded.split('/')) {
+        if (part === '..') { if (!parts.length) return url; parts.pop(); }
+        else if (part !== '.') parts.push(part);
+      }
+      const resolved = parts.join('/');
+      if (from === to && !moves.has(resolved)) return url;
+      return encode(relativePath(dirname(to), moves.get(resolved) || resolved)) + suffix;
+    };
+    return mapOutsideCode(text, part => part
+      .replace(/(\]\(\s*)(<[^>\n]+>|[^)\s]+)/g, (m, open, url) =>
+        open + (url.startsWith('<') ? `<${rebase(url.slice(1, -1))}>` : rebase(url)))
+      .replace(/(<(?:img|a|video|audio|source)\b[^>]*?\b(?:src|href)=")([^"]+)/gi, (m, open, url) => open + rebase(url)));
+  }
+
+  // Plan to bring a wiki to the current layout: every page in the folder of its type and
+  // index.md as the only entry point. Nothing is written here.
+  //   files:     [{ from, to, content, changed }] to move and/or rewrite
+  //   retired:   path of the old moc-home page, to back up and delete (null to keep it)
+  //   conflicts: [{ from, to }] not moved because the destination is taken
+  function planOrganize(docs, graph = buildGraph(docs)) {
+    const taken = new Set(docs.map(d => d.path.toLowerCase()));
+    const typeDirs = new Set(Object.values(TYPES).map(t => t.dir));
+    const moves = new Map();
+    const conflicts = [];
+
+    // moc-home only listed the maps, which index.md already does. If it was turned into
+    // something else, it stays as one more map.
+    const home = graph.pages[LEGACY_HOME_ID];
+    const retire = !!home && !home.broken.length &&
+      home.links.every(id => id === WAY_OF_WORKING_ID || graph.pages[id].type === 'moc');
+    const retired = retire ? home.path : null;
+
+    for (const page of Object.values(graph.pages)) {
+      if (!isMisplaced(page) || page.path === retired) continue;
+      const parts = page.path.split('/').slice(1); // Without wiki/
+      if (parts.length > 1 && typeDirs.has(parts[0])) parts.shift();
+      const to = `${typeDir(page.type)}/${parts.join('/')}`; // Topic subfolders are kept
+      if (taken.has(to.toLowerCase())) { conflicts.push({ from: page.path, to }); continue; }
+      taken.add(to.toLowerCase());
+      moves.set(page.path, to);
+    }
+
+    const files = [];
+    for (const { path, content } of docs) {
+      if (isRawPath(path) || path === retired || path === `${WIKI_DIR}/index.md`) continue;
+      const to = moves.get(path) || path;
+      let next = content;
+      if (!content.includes('\uFFFD')) { // Not UTF-8: move it, but never rewrite it
+        next = rebaseLinks(content, path, to, moves);
+        if (retired) {
+          next = mapOutsideCode(next, part => part.replace(/\[\[moc-home(?:\.md)?(?:#[^\[\]|]*)?(\|[^\[\]]*)?\]\]/gi, '[[index$1]]'));
+        }
+      }
+      if (to !== path || next !== content) files.push({ from: path, to, content: next, changed: next !== content });
+    }
+    return { files, retired, conflicts };
+  }
+
+  // Notes for the log entry of an applied plan.
+  function organizeNotes(plan) {
+    const moved = plan.files.filter(f => f.from !== f.to).length;
+    const notes = [];
+    if (moved) notes.push(`moved: ${moved} pages to the folder of their type`);
+    if (plan.retired) notes.push('retired: moc-home (index.md is the entry point)');
+    return notes;
   }
 
   function formatLogEntry(op, title, notes = []) {
@@ -574,32 +720,7 @@
       synthesis: '## Question\n\n\n## Answer\n\n\n## Evidence\n\n- \n\n## Related\n\n- \n',
     };
     const body = bodies[type] || '\n\n## Related\n\n- \n';
-    return { id, filename: `${id}.md`, content: `${fm.join('\n')}\n# ${title}\n\n${body}` };
-  }
-
-  function homeTemplate() {
-    return `---
-id: moc-home
-type: moc
-title: Home
-summary: Entry point of the wiki: how to work with it and the main maps of content.
-tags: [home]
-updated: ${today()}
----
-
-# Home
-
-Start here. New to this wiki? Read [[gde-way-of-working]] first.
-
-## Maps of content
-
-- _Add a \`moc-\` page here for each big topic as the wiki grows._
-
-## Useful
-
-- [[index]] — full catalog of pages (generated)
-- [[log]] — what changed recently
-`;
+    return { id, content: `${fm.join('\n')}\n# ${title}\n\n${body}` };
   }
 
   function wayOfWorkingTemplate() {
@@ -618,6 +739,7 @@ updated: ${today()}
 The wiki is a **codebase of knowledge**: people curate sources and ask questions, an LLM
 writes and maintains the pages, and the app is the IDE to read, navigate and review it.
 The technical rules for the LLM live in \`AGENTS.md\`; this page is the human side.
+Everything starts at [[index]]: the catalog of every page, grouped by type.
 
 ## Roles
 
@@ -630,11 +752,12 @@ The technical rules for the LLM live in \`AGENTS.md\`; this page is the human si
 ## The loop
 
 1. **Capture** — drop the source in \`raw/\` (PDF, clipped article, meeting notes). Name it
-   \`YYYY-MM-DD-topic.ext\`. Lint shows it as *not ingested* until step 2.
+   \`YYYY-MM-DD-topic.ext\` and use subfolders if you like (\`raw/articles/\`, \`raw/meetings/\`).
+   Lint shows it as *not ingested* until step 2.
 2. **Ingest** — ask the agent to ingest it (prompt below). Review what it proposes before it
    writes. One source at a time gives the best quality.
-3. **Query** — ask questions. The agent searches the wiki thoroughly (several phrasings, links,
-   sources when needed) and cites pages as \`[[id]]\`.
+3. **Query** — ask questions. The agent reads \`wiki/index.md\` first, drills into the relevant
+   pages (then search, links and sources when needed) and cites them as \`[[id]]\`.
 4. **File back** — when an answer is worth keeping (comparison, analysis, decision), it
    becomes a \`syn-\` or \`adr-\` page, so the knowledge compounds.
 5. **Lint** — weekly, open *Lint* in the app and hand the report to the agent (*Copy as prompt*).
@@ -648,16 +771,19 @@ The technical rules for the LLM live in \`AGENTS.md\`; this page is the human si
 
 ## Which page type?
 
-| Type | Use it for | Example |
-|---|---|---|
-| \`moc-\` | A hub that organises a topic | moc-billing |
-| \`con-\` | One idea, defined and explained | con-idempotency |
-| \`ent-\` | A person, team, product, system or place | ent-payments-api |
-| \`gde-\` | How to do something, step by step | gde-release-a-version |
-| \`ref-\` | Facts to look up: specs, tables, limits | ref-api-rate-limits |
-| \`adr-\` | A decision with context and consequences | adr-use-postgres |
-| \`syn-\` | A comparison or an answer filed back | syn-postgres-vs-dynamo |
-| \`src-\` | Summary of one source in \`raw/\` | src-2026-10-01-kickoff |
+| Type | Folder | Use it for | Example |
+|---|---|---|---|
+| \`moc-\` | \`wiki/maps/\` | A hub that organises a topic | moc-billing |
+| \`con-\` | \`wiki/concepts/\` | One idea, defined and explained | con-idempotency |
+| \`ent-\` | \`wiki/entities/\` | A person, team, product, system or place | ent-payments-api |
+| \`gde-\` | \`wiki/guides/\` | How to do something, step by step | gde-release-a-version |
+| \`ref-\` | \`wiki/references/\` | Facts to look up: specs, tables, limits | ref-api-rate-limits |
+| \`adr-\` | \`wiki/decisions/\` | A decision with context and consequences | adr-use-postgres |
+| \`syn-\` | \`wiki/syntheses/\` | A comparison or an answer filed back | syn-postgres-vs-dynamo |
+| \`src-\` | \`wiki/sources/\` | Summary of one source in \`raw/\` | src-2026-10-01-kickoff |
+
+Links use the id, not the path, so moving a page never breaks them. When a folder gets long
+(~20 pages), group it by topic: \`wiki/concepts/billing/con-invoice.md\`.
 
 ## Writing rules (people and LLM)
 
@@ -672,6 +798,7 @@ The technical rules for the LLM live in \`AGENTS.md\`; this page is the human si
 
 | Action | How |
 |---|---|
+| Go to the entry point | command palette → *Open index (home)* |
 | Open any page | \`Ctrl/Cmd+O\` (quick switcher) |
 | Run a command | \`Ctrl/Cmd+P\` (command palette) |
 | Graph of all pages | \`Ctrl/Cmd+G\` — click a node to open it |
@@ -695,8 +822,8 @@ the open page: the fastest way to explore its neighbourhood.
 
 **Query**
 
-> Answer from the wiki following the Query workflow in AGENTS.md: search with several phrasings,
-> read every relevant page, follow links as far as needed, cite pages as \`[[id]]\` and say what
+> Answer from the wiki following the Query workflow in AGENTS.md: start at wiki/index.md, search
+> with several phrasings, read every relevant page, follow links as far as needed, cite pages as \`[[id]]\` and say what
 > the wiki does not cover. Question: <question>. If the answer is reusable, propose a syn- page.
 
 **Lint**
@@ -705,8 +832,8 @@ the open page: the fastest way to explore its neighbourhood.
 
 **Restructure**
 
-> Read wiki/index.md and .wiki/graph.json. Propose moc- pages for clusters without a hub
-> and pages that should be merged or split. Do not write until I approve.
+> Read wiki/index.md and .wiki/graph.json. Propose moc- pages for clusters without a hub,
+> topic subfolders for long folders, and pages that should be merged or split. Do not write until I approve.
 
 ## Versioning
 
@@ -715,7 +842,7 @@ Every LLM change is then reviewable and reversible.
 
 ## Related
 
-- [[moc-home]]
+- [[index]]
 `;
   }
 
@@ -739,11 +866,13 @@ schema: follow its workflows for every ingest, question and lint.
 | "ingest / add / process / read \`raw/<file>\`", or drops a file in \`raw/\` | **Ingest** workflow |
 | Any question about the wiki's subject | **Query** workflow, before using general knowledge |
 | "lint / check / clean up / tidy the wiki" | **Lint** workflow |
-| "save this / file this answer" | Create a \`syn-\` page (Query step 7) |
+| "save this / file this answer" | Create a \`syn-\` page (Query step 8) |
 | "reorganise / merge / split …" | Propose the change, then log it as \`refactor\` |
 
 ## How to work here
 
+- **Start every ingest, question and lint by reading \`wiki/index.md\`**, the entry point of the
+  wiki. Use the CLI search to widen the net, not to skip the index.
 - **Answer from the wiki first** and cite \`[[id]]\`. If the wiki does not cover something, say
   so before adding general knowledge.
 - **Tools**: run the CLI with Bash (\`node .wiki/bin/wiki.mjs …\`). Read PDFs in \`raw/\` by page
@@ -754,8 +883,9 @@ schema: follow its workflows for every ingest, question and lint.
   the wiki in parallel, but write the pages yourself so style and links stay consistent. Write
   one source at a time.
 - **Edits**: Edit for changes to existing pages (small, focused diffs); Write only for new pages.
-  Never touch \`raw/\`, \`wiki/index.md\` or \`.wiki/graph.json\` by hand.
-- **Finish every write operation** with \`index\`, \`lint\` and \`log\`, then a short report.
+  New pages go in the folder of their type (\`wiki/concepts/\`, \`wiki/entities/\`…), never loose
+  in \`wiki/\`. Never touch \`raw/\`, \`wiki/index.md\` or \`.wiki/graph.json\` by hand.
+- **Finish every write operation** with \`lint\`, \`index\` and \`log\`, then a short report.
 - **Git**: if this folder is a git repository, suggest one commit per operation
   (\`ingest: <title>\`, \`lint: <date>\`), and commit only when the user asks.
 `;
@@ -765,46 +895,58 @@ schema: follow its workflows for every ingest, question and lint.
 This folder is an **LLM Wiki**: a persistent, interlinked knowledge base that you (the LLM)
 write and maintain and that people read. Knowledge is compiled once into atomic pages and kept
 current, instead of being re-derived from raw documents on every question.
-The human side of the process is in \`wiki/gde-way-of-working.md\`.
+The human side of the process is in \`wiki/guides/gde-way-of-working.md\`.
 
 ## Golden rules
 
-1. **\`raw/\` is read-only.** Never edit, move, rename or delete anything there.
-2. **Search before you write.** Update the existing page instead of creating a near-duplicate.
-3. **Every claim has a source.** Cite the \`src-\` page it comes from. Never invent facts.
-4. **One concept per file**, linked to its neighbours. No page without inbound links.
-5. **Never edit generated files** (\`wiki/index.md\`, \`.wiki/graph.json\`): rebuild them.
-6. **Ask before destructive changes**: deleting, merging or renaming pages.
-7. **Write pages in the wiki's language** (match the existing pages). Reply in the user's language.
+1. **Start at \`wiki/index.md\`.** It is the entry point and lists every page with its summary.
+   Read it before answering, ingesting or linting; then drill into the pages it points to.
+2. **\`raw/\` is read-only.** Never edit, move, rename or delete anything there.
+3. **Search before you write.** Update the existing page instead of creating a near-duplicate.
+4. **Every claim has a source.** Cite the \`src-\` page it comes from. Never invent facts.
+5. **One concept per file**, in the folder of its type and linked to its neighbours. No loose
+   pages in \`wiki/\`, no page without inbound links.
+6. **Never edit generated files** (\`wiki/index.md\`, \`.wiki/graph.json\`): rebuild them.
+7. **Ask before destructive changes**: deleting, merging or renaming pages.
+8. **Write pages in the wiki's language** (match the existing pages). Reply in the user's language.
 
 ## Layout
 
 | Path | Owner | What |
 |---|---|---|
-| \`raw/\` | Human | Original sources: PDFs, articles, notes, transcripts. Immutable. Images in \`raw/assets/\`. |
-| \`wiki/\` | LLM | All pages, flat, one \`.md\` file per page. |
-| \`wiki/index.md\` | Generated | Catalog: one line per page with summary, aliases, tags and size. |
+| \`raw/\` | Human | Original sources: PDFs, articles, notes, transcripts. Immutable. May have subfolders. Images in \`raw/assets/\`. |
+| \`wiki/index.md\` | Generated | **Entry point.** Catalog by type: one line per page with summary, aliases, tags, sources, date and size. |
 | \`wiki/log.md\` | LLM, append-only | History of ingests, queries, lint passes and refactors. |
+| \`wiki/<type folder>/\` | LLM | The pages, one \`.md\` file each, in the folder of their type (next table). |
 | \`.wiki/graph.json\` | Generated | Links, backlinks, summaries and tokens of every page. |
 | \`.wiki/bin/wiki.mjs\` | Tool | Search and maintenance CLI (Node 18+). |
 | \`AGENTS.md\` | Both | This file. Propose changes when a convention stops working. |
 
 ## Page types
 
-| Prefix | Type | Create it for | Sections |
-|---|---|---|---|
-| \`src-\` | source | **Exactly one per raw file ingested**: what that source says. | Summary · Key takeaways · Notable quotes or data · Open questions · Pages updated |
-| \`ent-\` | entity | A named thing that recurs: person, team, organisation, product, system, place, project. | Overview · Facts · Related |
-| \`con-\` | concept | An idea, term, technique or principle worth explaining once. | Definition · Explanation · Related |
-| \`ref-\` | reference | Data to look up: figures, tables, specs, limits, APIs, glossaries, timelines. | The data · Related |
-| \`gde-\` | guide | A procedure someone will repeat: how to do X, step by step. | When to use · Steps · Related |
-| \`adr-\` | decision | A decision with its context, options and consequences. | Context · Decision · Consequences · Related |
-| \`syn-\` | synthesis | Comparisons, analyses, answers filed back from queries, reconciled contradictions. | Question · Answer · Evidence · Related |
-| \`moc-\` | map of content | A hub for a topic once it has ~5+ pages. \`moc-home\` is the root of the wiki. | Overview · Pages (grouped) |
+| Prefix | Type | Folder | Create it for | Sections |
+|---|---|---|---|---|
+| \`src-\` | source | \`wiki/sources/\` | **Exactly one per raw file ingested**: what that source says. | Summary · Key takeaways · Notable quotes or data · Open questions · Pages updated |
+| \`ent-\` | entity | \`wiki/entities/\` | A named thing that recurs: person, team, organisation, product, system, place, project. | Overview · Facts · Related |
+| \`con-\` | concept | \`wiki/concepts/\` | An idea, term, technique or principle worth explaining once. | Definition · Explanation · Related |
+| \`ref-\` | reference | \`wiki/references/\` | Data to look up: figures, tables, specs, limits, APIs, glossaries, timelines. | The data · Related |
+| \`gde-\` | guide | \`wiki/guides/\` | A procedure someone will repeat: how to do X, step by step. | When to use · Steps · Related |
+| \`adr-\` | adr | \`wiki/decisions/\` | A decision with its context, options and consequences. | Context · Decision · Consequences · Related |
+| \`syn-\` | synthesis | \`wiki/syntheses/\` | Comparisons, analyses, answers filed back from queries, reconciled contradictions. | Question · Answer · Evidence · Related |
+| \`moc-\` | moc | \`wiki/maps/\` | A map of content: the hub for a topic once it has ~5+ pages. | Overview · Pages (grouped) |
 
 How to choose: facts about a thing → \`ent-\`; what a term means → \`con-\`; numbers or tables you
 would look up → \`ref-\`; "how do I…" → \`gde-\`; "why did we…" → \`adr-\`; "X vs Y" or "what does
 the evidence say about…" → \`syn-\`.
+
+### Folders
+
+- The \`type\` decides the folder. Only \`index.md\` and \`log.md\` sit directly in \`wiki/\`.
+- Ids are unique across the whole wiki and links use the id, never the path: \`[[con-example]]\`,
+  not \`[[concepts/con-example]]\`. Moving a page between folders does not break links.
+- When a folder passes ~20 pages, propose topic subfolders inside it, one level deep:
+  \`wiki/concepts/billing/con-invoice.md\`. Reuse the same topic names in every type folder.
+- Do not create other folders in \`wiki/\`. \`organize\` moves misplaced pages to their folder.
 
 ## Frontmatter
 
@@ -850,7 +992,8 @@ invoices are generated monthly from usage records, and how failed payments are r
 
 ## Tooling
 
-Run from the wiki root. Prefer the CLI over opening many files by hand.
+Run from the wiki root. \`wiki/index.md\` is always the first read; the CLI complements it as the
+wiki grows, and is cheaper than opening many files by hand.
 
 \`\`\`bash
 node ${BIN_DIR}/wiki.mjs search "query" [--k 25]       # ranked pages: id, summary, snippet, related
@@ -859,8 +1002,9 @@ node ${BIN_DIR}/wiki.mjs context "query" --budget 12000  # full text of the best
 node ${BIN_DIR}/wiki.mjs show <id>                       # one page + its links and backlinks
 node ${BIN_DIR}/wiki.mjs neighbors <id> --depth 2        # pages around a page, with summaries
 node ${BIN_DIR}/wiki.mjs tags                            # existing tags and how often they are used
-node ${BIN_DIR}/wiki.mjs new <type> "Title"              # create a page from its template
+node ${BIN_DIR}/wiki.mjs new <type> "Title"              # create a page in its folder, from its template
 node ${BIN_DIR}/wiki.mjs index                           # rebuild wiki/index.md and .wiki/graph.json
+node ${BIN_DIR}/wiki.mjs organize [--dry-run]            # move pages to the folder of their type
 node ${BIN_DIR}/wiki.mjs lint [--json]                   # mechanical health check
 node ${BIN_DIR}/wiki.mjs log <op> "Title" --note "..."   # append an entry to wiki/log.md
 \`\`\`
@@ -879,21 +1023,21 @@ Goal: turn one raw source into a \`src-\` page and integrate its knowledge into 
 2. **Read the whole source.** Long documents in sections; for PDFs and images, every page or
    figure that carries content. Note claims, entities, concepts, figures, procedures, decisions,
    dates and open questions.
-3. **Survey the wiki** for every entity and concept you noted: \`search\` (also aliases and
-   translations), \`tags\`, the related \`moc-\`. Decide per item: update page X, create page Y, or
-   just mention it in the \`src-\` page.
+3. **Survey the wiki**: read \`wiki/index.md\`, then for every entity and concept you noted use
+   \`search\` (also aliases and translations), \`tags\` and the related \`moc-\`.
+   Decide per item: update page X, create page Y, or just mention it in the \`src-\` page.
 4. **Propose a file plan** and wait for the human's OK (skip only when told to work autonomously):
 
    | Action | File | Type | Why |
    |---|---|---|---|
-   | create | wiki/src-2026-10-01-kickoff.md | source | the source itself |
-   | create | wiki/ent-payments-api.md | entity | central system without a page |
-   | update | wiki/con-idempotency.md | concept | the source adds the retry rule |
+   | create | wiki/sources/src-2026-10-01-kickoff.md | source | the source itself |
+   | create | wiki/entities/ent-payments-api.md | entity | central system without a page |
+   | update | wiki/concepts/con-idempotency.md | concept | the source adds the retry rule |
 
 5. **Write**: the \`src-\` page first, then the new pages, then the updates (rules below).
 6. **Connect**: every new page gets at least one inbound link from an existing page and from a
    \`moc-\` (create the \`moc-\` if the topic now has ~5+ pages). Fill the \`## Related\` sections.
-7. **Finish**: \`index\`, then \`lint\` (fix anything you broke), then
+7. **Finish**: \`lint\` (fix anything you broke), \`index\` so the entry point is current, then
    \`log ingest "<source title>" --note "created: …" --note "updated: …"\`.
 8. **Report**: pages created and updated, contradictions, open questions, suggested next sources.
 
@@ -901,14 +1045,14 @@ Goal: turn one raw source into a \`src-\` page and integrate its knowledge into 
 
 | File | When |
 |---|---|
-| \`src-<slug>.md\` | **Always, exactly one per raw file**, named after it: \`raw/2026-10-01-kickoff.pdf\` → \`src-2026-10-01-kickoff\`. |
-| \`ent-<name>.md\` | For each named entity that is **central** to the source or already appears in other pages. Not for passing mentions. |
-| \`con-<idea>.md\` | For each idea or term the source **explains or relies on** and the wiki lacks. |
-| \`ref-<data>.md\` | When the source contains **lookup data**: tables, figures, specs, limits, schedules, glossaries. |
-| \`gde-<task>.md\` | When the source describes **a procedure** someone will repeat. |
-| \`adr-<decision>.md\` | When the source **records a decision**: minutes, RFCs, postmortems. |
-| \`syn-<topic>.md\` | When the source **contradicts, compares with or changes** what the wiki says. |
-| \`moc-<topic>.md\` | When a topic now has ~5+ pages without a hub, or the source opens a new domain. |
+| \`wiki/sources/src-<slug>.md\` | **Always, exactly one per raw file**, named after it: \`raw/2026-10-01-kickoff.pdf\` → \`src-2026-10-01-kickoff\`. |
+| \`wiki/entities/ent-<name>.md\` | For each named entity that is **central** to the source or already appears in other pages. Not for passing mentions. |
+| \`wiki/concepts/con-<idea>.md\` | For each idea or term the source **explains or relies on** and the wiki lacks. |
+| \`wiki/references/ref-<data>.md\` | When the source contains **lookup data**: tables, figures, specs, limits, schedules, glossaries. |
+| \`wiki/guides/gde-<task>.md\` | When the source describes **a procedure** someone will repeat. |
+| \`wiki/decisions/adr-<decision>.md\` | When the source **records a decision**: minutes, RFCs, postmortems. |
+| \`wiki/syntheses/syn-<topic>.md\` | When the source **contradicts, compares with or changes** what the wiki says. |
+| \`wiki/maps/moc-<topic>.md\` | When a topic now has ~5+ pages without a hub, or the source opens a new domain. |
 | *existing pages* | **Update** every page whose facts the source adds to, confirms or contradicts: add the facts with a citation, add the source to \`sources:\`, bump \`updated:\`. |
 
 A typical ingest is 1 \`src-\` page + 1–5 new pages + 3–10 updated pages. Never create files
@@ -963,20 +1107,23 @@ or hops.
 
 1. **Plan.** Split the question into sub-questions. For each one list keywords, synonyms,
    acronyms, translations (the wiki may mix languages) and the page types likely to hold it.
-2. **Search broadly.** Run several \`search\` calls, one per sub-question or phrasing. Use \`type:\`
-   and \`tag:\` filters. Raise \`--k\` while the tail of the results still looks relevant. Scan the
-   matching sections of \`wiki/index.md\`. Use \`grep\` for exact names, numbers and codes.
-3. **Read.** Open every page whose summary looks relevant (\`context\` reads many at once).
+2. **Read \`wiki/index.md\`.** Pick every page whose summary, aliases or tags look relevant, and
+   the \`moc-\` of the topic. If the index is too long to read whole, read the sections
+   (\`## Concepts\`, \`## Decisions\`…) that fit each sub-question.
+3. **Search** for what the index does not show. Run several \`search\` calls, one per sub-question or phrasing. Use \`type:\`
+   and \`tag:\` filters. Raise \`--k\` while the tail of the results still looks relevant.
+   Use \`grep\` for exact names, numbers and codes.
+4. **Read.** Open every page whose summary looks relevant (\`context\` reads many at once).
    Follow links and backlinks as many hops as the question needs (\`neighbors <id> --depth 2\`).
    Use \`moc-\` pages as maps of their topic.
-4. **Go to the sources** when the answer depends on exact figures, wording or dates, when pages
+5. **Go to the sources** when the answer depends on exact figures, wording or dates, when pages
    disagree or look stale, or when the wiki is thin: open the \`src-\` page, then the raw file.
-5. **Stop** when the answer is fully supported and new searches only return pages you have
+6. **Stop** when the answer is fully supported and new searches only return pages you have
    already read, or when you have confirmed the wiki does not cover the question.
-6. **Answer.** Lead with the direct answer. Cite every claim with \`[[id]]\`. State uncertainty
+7. **Answer.** Lead with the direct answer. Cite every claim with \`[[id]]\`. State uncertainty
    and conflicts. Say plainly what the wiki does not cover; if you add general knowledge, label
    it as such.
-7. **Compound.** If the answer is reusable (a comparison, an analysis, a synthesis across
+8. **Compound.** If the answer is reusable (a comparison, an analysis, a synthesis across
    pages), offer to file it as a \`syn-\` page. If you found an error, fix it; if you found a gap,
    say which source would fill it. Log \`query | <question>\` when you filed a page or found a gap.
 
@@ -992,6 +1139,7 @@ Goal: a wiki that is connected, consistent, current and easy to search. Two pass
 | \`broken-link\` | Typo: fix the link. Deserves a page: create it. Otherwise remove the link. |
 | \`no-frontmatter\`, \`no-type\`, \`no-summary\` | Add them, following the rules above. |
 | \`not-ingested\` | Run the Ingest workflow (ask first if there are many files). |
+| \`misplaced\` | Run \`organize\`. If the \`type:\` is wrong, fix it first. |
 | \`stale\` | Re-read the newer source, update the page, bump \`updated:\`. |
 | \`orphan\` | Link it from its most related page and from its \`moc-\`. |
 | \`dead-end\` | Add \`## Related\` with 2–5 links. |
@@ -1005,7 +1153,8 @@ Goal: a wiki that is connected, consistent, current and easy to search. Two pass
 - pages over ~800 words or covering two things: propose a split;
 - vague summaries, missing aliases, inconsistent or synonymous tags (\`tags\`): normalise them;
 - claims without a citation, and time-sensitive claims older than a year;
-- topics with 5+ pages and no \`moc-\`, and pages not reachable from \`moc-home\` in 2–3 hops;
+- topics with 5+ pages and no \`moc-\`, and pages that no \`moc-\` reaches in 2–3 hops;
+- type folders with more than ~20 pages: propose topic subfolders;
 - questions the wiki cannot answer yet: suggest sources to add.
 
 Apply safe fixes directly. **Propose** merges, splits, renames and deletions and wait for OK.
@@ -1023,10 +1172,11 @@ Then \`index\` and \`lint\` again until there are no errors, and log
 - conflicts: retry window (14 vs 30 days), see con-idempotency
 \`\`\`
 
-Operations: \`ingest\`, \`query\`, \`lint\`, \`refactor\` (merge, split, rename), \`schema\` (changes to this file).
+Operations: \`ingest\`, \`query\`, \`lint\`, \`refactor\` (merge, split, rename, move), \`schema\` (changes to this file).
 `;
 
   return {
+    planOrganize, organizeNotes, typeDir, pagePath, WAY_OF_WORKING_ID,
     TYPES, META_IDS, WIKI_DIR, RAW_DIR, BIN_DIR, GRAPH_PATH,
     today, slugify, idFromPath, isRawPath, typeFromId, estimateTokens,
     isMarkdownPath, isIgnoredDir, isIndexedPath, isRawSourcePath,
@@ -1035,7 +1185,7 @@ Operations: \`ingest\`, \`query\`, \`lint\`, \`refactor\` (merge, split, rename)
     tokenize, buildSearchIndex, search, contextPack,
     lint, lintToMarkdown,
     renderIndex, formatLogEntry, pageTemplate, parseFilters,
-    homeTemplate, wayOfWorkingTemplate,
+    wayOfWorkingTemplate,
     AGENTS_TEMPLATE, CLAUDE_TEMPLATE, LOG_TEMPLATE,
   };
 });
