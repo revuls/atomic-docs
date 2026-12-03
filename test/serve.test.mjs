@@ -5,7 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { createServer } from '../serve.mjs';
+import { createServer, findWikis } from '../serve.mjs';
 import { detectEngines, ENGINES, findCommand } from '../engines.mjs';
 const W = createRequire(import.meta.url)('../wiki-core.js');
 
@@ -70,9 +70,10 @@ async function start(t, { installed = ['copilot', 'claude', 'codex'] } = {}) {
     bins[id] = path.join(base, `${id}.js`);
     if (installed.includes(id)) fs.writeFileSync(bins[id], FAKE);
   }
-  const load = () => {
+  const load = (root) => {
     const docs = [];
     for (const dir of ['wiki', 'raw']) {
+      if (!fs.existsSync(path.join(root, dir))) continue;
       for (const f of fs.readdirSync(path.join(root, dir), { recursive: true })) {
         const p = `${dir}/${f.split(path.sep).join('/')}`;
         if (p.endsWith('.md')) docs.push({ path: p, content: fs.readFileSync(path.join(root, p), 'utf8') });
@@ -81,12 +82,13 @@ async function start(t, { installed = ['copilot', 'claude', 'codex'] } = {}) {
     return W.buildGraph(docs);
   };
   const logged = [];
-  const wiki = {
-    root, load,
-    writeIndex: (r, graph) => put('wiki/index.md', W.renderIndex(graph)),
+  const tools = {
+    load,
+    writeIndex: (r, graph) => fs.writeFileSync(path.join(r, 'wiki/index.md'), W.renderIndex(graph)),
     appendLog: (r, ...entry) => logged.push(entry),
   };
-  const server = createServer({ wiki, port: PORT, engines: await detectEngines({ bins }) });
+  wikiId = findWikis([root])[0].id;
+  const server = createServer({ dirs: [base], tools, port: PORT, engines: await detectEngines({ bins }) });
   await new Promise(resolve => server.listen(PORT, '127.0.0.1', resolve));
   t.after(async () => {
     const closed = new Promise(resolve => server.close(resolve));
@@ -94,7 +96,7 @@ async function start(t, { installed = ['copilot', 'claude', 'codex'] } = {}) {
     await closed;
     fs.rmSync(base, { recursive: true, force: true });
   });
-  return { root, put, logged, read: (p) => (fs.existsSync(path.join(root, p)) ? fs.readFileSync(path.join(root, p), 'utf8') : null) };
+  return { base, root, put, logged, read: (p) => (fs.existsSync(path.join(root, p)) ? fs.readFileSync(path.join(root, p), 'utf8') : null) };
 }
 
 // fetch() cannot set Host or Origin freely
@@ -111,8 +113,9 @@ function request(method, url, { headers = {}, body } = {}) {
   });
 }
 
+let wikiId; // Of the wiki made by start()
 const post = (action, body, headers = {}) => request('POST', `/api/${action}`, {
-  headers: { origin: ORIGIN, 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+  headers: { origin: ORIGIN, 'content-type': 'application/json', ...headers }, body: JSON.stringify({ wiki: wikiId, ...body }),
 });
 const ask = (body, headers) => post('ask', { engine: 'copilot', ...body }, headers);
 const events = (res) => res.text.trim().split('\n').map(line => JSON.parse(line));
@@ -242,12 +245,36 @@ test('an emptied page is a deletion, and links are not followed', { skip: proces
   assert.equal(read('wiki/concepts/con-cache.md'), null);
 });
 
+test('each wiki has its own questions and changes', async (t) => {
+  const { base, root, read } = await start(t);
+  const other = path.join(base, 'other');
+  fs.mkdirSync(path.join(other, 'wiki/concepts'), { recursive: true }); // Created with the server running
+  const { wikis } = JSON.parse((await request('GET', '/api/status')).text);
+  assert.deepEqual(wikis.map(w => w.folder).sort(), ['other', 'wiki-root']);
+  const id = wikis.find(w => w.folder === 'other').id;
+
+  const answer = last(await ask({ wiki: id, question: 'cache' }));
+  assert.equal(JSON.parse(answer.answer).cwd, other);
+  assert.equal((await ask({ question: 'x', session: answer.session })).status, 400, 'a conversation stays in its wiki');
+
+  const instruction = `WRITE wiki/concepts/con-x.md <<${PAGE}>>`;
+  const a = last(await post('job/start', { engine: 'claude', type: 'change', instruction })).job;
+  const b = last(await post('job/start', { wiki: id, engine: 'codex', type: 'change', instruction })).job;
+  await post('job/apply', { job: b.id, paths: ['wiki/concepts/con-x.md'] });
+  assert.equal(read('wiki/concepts/con-x.md'), null);
+  assert.equal(fs.readFileSync(path.join(other, 'wiki/concepts/con-x.md'), 'utf8'), PAGE);
+  await post('job/apply', { job: a.id, paths: ['wiki/concepts/con-x.md'] });
+  assert.equal(read('wiki/concepts/con-x.md'), PAGE);
+
+  for (const wiki of [root, '../other', undefined, null]) assert.equal((await ask({ wiki, question: 'x' })).status, 404);
+});
+
 test('discarding and failing leave nothing behind', async (t) => {
   const before = copies();
   const { read } = await start(t);
   assert.match(last(await post('job/start', { engine: 'copilot', type: 'change', instruction: 'FAIL' })).error, /not signed in/);
   const { job } = last(await post('job/start', { engine: 'copilot', type: 'change', instruction: 'WRITE wiki/concepts/con-cache.md <<x>>' }));
-  assert.equal(JSON.parse((await request('GET', '/api/status')).text).job.id, job.id, 'it survives a page reload');
+  assert.equal(JSON.parse((await request('GET', '/api/status')).text).wikis[0].job.id, job.id, 'it survives a page reload');
   assert.equal((await post('job/discard', { job: 'other' })).status, 404);
   assert.equal((await post('job/discard', { job: job.id })).status, 200);
   assert.equal(read('wiki/concepts/con-cache.md'), PAGE);
@@ -258,7 +285,7 @@ test('leaving stops the engine and frees the server', async (t) => {
   await start(t);
   const controller = new AbortController();
   const res = await fetch(`${ORIGIN}/api/ask`, {
-    method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json' }, body: JSON.stringify({ engine: 'claude', question: 'HANG' }), signal: controller.signal,
+    method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json' }, body: JSON.stringify({ wiki: wikiId, engine: 'claude', question: 'HANG' }), signal: controller.signal,
   });
   await res.body.getReader().read();
   assert.equal((await ask({ question: 'second' })).status, 409);
@@ -312,7 +339,7 @@ test('works with the engines that are installed, or none', async (t) => {
   await start(t, { installed: ['codex'] });
   const status = JSON.parse((await request('GET', '/api/status')).text);
   assert.deepEqual(status.engines.map(e => [e.id, e.version]), [['copilot', null], ['claude', null], ['codex', 'Fake 1.0']]);
-  assert.deepEqual(status.pages, ['wiki/concepts/con-cache.md']);
+  assert.deepEqual(status.wikis.map(w => [w.folder, w.pages]), [['wiki-root', ['wiki/concepts/con-cache.md']]]);
   assert.equal((await ask({ question: 'x' })).status, 503);
 });
 

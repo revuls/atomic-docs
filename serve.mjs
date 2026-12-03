@@ -2,6 +2,7 @@
 // wiki and change it (jobs.mjs) from the browser. Started with `node wiki.mjs serve <wiki>`.
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -26,13 +27,29 @@ const JOB_TIMEOUT = 20 * 60 * 1000;
 
 // --- SERVER ---
 
-// `wiki` gives access to the folder: { root, load(root), writeIndex(root, graph), appendLog(root, op, title, notes) }
-export function createServer({ wiki, port, engines }) {
-  const { root, load } = wiki;
+// Wikis in the folders given: each one is a wiki, or holds wikis directly inside. Read every time,
+// so that a wiki created later appears without restarting.
+export function findWikis(dirs) {
+  const isWiki = (dir) => fs.statSync(path.join(dir, W.WIKI_DIR), { throwIfNoEntry: false })?.isDirectory();
+  const roots = new Set();
+  for (const dir of dirs) {
+    if (!fs.existsSync(dir)) continue;
+    if (isWiki(dir)) { roots.add(fs.realpathSync(dir)); continue; }
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const child = path.join(dir, entry.name);
+      if (entry.isDirectory() && !W.isIgnoredDir(entry.name) && isWiki(child)) roots.add(fs.realpathSync(child));
+    }
+  }
+  return [...roots].map(root => ({ id: createHash('sha256').update(root).digest('hex').slice(0, 16), root }));
+}
+
+// `tools` gives access to a wiki: { load(root), writeIndex(root, graph), appendLog(root, op, title, notes) }
+export function createServer({ dirs, tools, port, engines }) {
+  const { load } = tools;
   const hosts = new Set([`localhost:${port}`, `127.0.0.1:${port}`]);
   const origins = new Set([...hosts].map(h => `http://${h}`));
-  const sessions = new Map(); // Conversations started here -> engine: no other can be resumed
-  let job = null; // The change being prepared or reviewed
+  const sessions = new Map(); // Conversations started here -> engine and wiki: no other can be resumed
+  const jobs = new Map(); // Wiki id -> the change being prepared or reviewed in it
   let busy = false; // One turn at a time: they spend the person's plan
 
   const json = (res, status, body) => {
@@ -59,6 +76,12 @@ export function createServer({ wiki, port, engines }) {
     return body;
   }
 
+  function chooseWiki(body) {
+    const wiki = findWikis(dirs).find(w => w.id === body.wiki);
+    if (!wiki) throw bad('The server does not have that wiki', 404);
+    return wiki;
+  }
+
   function chooseEngine({ engine, model }) {
     const found = Object.hasOwn(engines, String(engine)) ? engines[engine] : null;
     if (!found) throw bad('Unknown AI engine');
@@ -68,7 +91,7 @@ export function createServer({ wiki, port, engines }) {
   }
 
   // Streams one operation as JSON lines. Closing the request stops the engine.
-  async function stream(res, title, work) {
+  async function stream(res, title, work, job = null) {
     if (busy) throw bad('The AI is still working on something else', 409);
     busy = true;
     let running = null;
@@ -87,7 +110,7 @@ export function createServer({ wiki, port, engines }) {
       emit({ type: 'done', ...await work(run) });
       log('done');
     } catch (e) {
-      emit({ type: 'error', error: e.message, job: job ? job.view() : null });
+      emit({ type: 'error', error: e.message, job: job && [...jobs.values()].includes(job) ? job.view() : null });
       log(closed ? 'stopped' : `failed, ${e.message.split('\n')[0]}`);
     } finally {
       busy = false;
@@ -96,13 +119,14 @@ export function createServer({ wiki, port, engines }) {
   }
 
   function currentJob(body) {
-    if (!job || job.id !== body.job) throw bad('That change is no longer open', 404);
+    const job = [...jobs.values()].find(j => j.id === body.job);
+    if (!job) throw bad('That change is no longer open', 404);
     return job;
   }
 
-  function closeJob() {
-    if (job) job.dispose();
-    job = null;
+  function closeJob(job) {
+    job.dispose();
+    for (const [wiki, open] of jobs) if (open === job) jobs.delete(wiki);
   }
 
   const actions = {
@@ -110,34 +134,38 @@ export function createServer({ wiki, port, engines }) {
       const question = typeof body.question === 'string' ? body.question.trim() : '';
       if (!question) throw bad('Empty question');
       if (question.length > MAX_QUESTION) throw bad(`The question is longer than ${MAX_QUESTION} characters`);
+      const { id, root } = chooseWiki(body);
       const found = chooseEngine(body);
-      if (body.session && sessions.get(body.session) !== found.id) throw bad('This conversation has expired. Start a new one.');
+      if (body.session && sessions.get(body.session) !== `${found.id} ${id}`) throw bad('This conversation has expired. Start a new one.');
       await stream(res, 'question', async (run) => {
         const hits = W.search(W.buildSearchIndex(load(root)), question, { k: 8 });
         const prompt = W.askPrompt(question, { hits, followUp: !!body.session });
         const { answer, session } = await run({ engine: found.id, root, prompt, session: body.session || null, model: body.model, timeout: ASK_TIMEOUT });
-        sessions.set(session, found.id);
+        sessions.set(session, `${found.id} ${id}`);
         return { answer, session };
       });
     },
 
     async 'job/start'(body, res) {
       if (busy) throw bad('The AI is still working on something else', 409);
-      if (job) throw bad('Finish or discard the open change first', 409);
+      const { id, root } = chooseWiki(body);
+      if (jobs.has(id)) throw bad('Finish or discard the open change first', 409);
       const found = chooseEngine(body);
       const lang = /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i.test(body.lang || '') ? body.lang : 'en';
+      let job;
       try {
         job = new Job({ root, type: body.type, input: body, engine: found.id, model: body.model, lang, graph: load(root) });
       } catch (e) { throw bad(e.message); }
+      jobs.set(id, job);
       await stream(res, job.type, async (run) => {
         try {
           await job.start(run);
         } catch (e) {
-          if (job.phase === 'new') closeJob(); // Nothing worth keeping
+          if (job.phase === 'new') closeJob(job); // Nothing worth keeping
           throw e;
         }
         return { job: job.view() };
-      });
+      }, job);
     },
 
     async 'job/message'(body, res) {
@@ -145,7 +173,7 @@ export function createServer({ wiki, port, engines }) {
       await stream(res, open.type, async (run) => {
         await open.message(run, { text: body.text, approve: body.approve === true });
         return { job: open.view() };
-      });
+      }, open);
     },
 
     async 'job/apply'(body, res) {
@@ -155,12 +183,12 @@ export function createServer({ wiki, port, engines }) {
       try {
         result = open.apply(body.paths || [], {
           stamp: new Date().toISOString().replace(/[:.]/g, '-').slice(0, 23),
-          rebuild: () => wiki.writeIndex(root, load(root)),
-          log: (op, title, notes) => wiki.appendLog(root, op, title, notes),
+          rebuild: () => tools.writeIndex(open.root, load(open.root)),
+          log: (op, title, notes) => tools.appendLog(open.root, op, title, notes),
         });
       } catch (e) { throw bad(e.message); }
       if (!result.conflicts.length) {
-        closeJob();
+        closeJob(open);
         console.log(`  saved ${result.applied.length} page(s)`);
       }
       json(res, 200, result);
@@ -168,8 +196,7 @@ export function createServer({ wiki, port, engines }) {
 
     async 'job/discard'(body, res) {
       if (busy) throw bad('The AI is still working', 409);
-      currentJob(body);
-      closeJob();
+      closeJob(currentJob(body));
       json(res, 200, {});
     },
   };
@@ -182,10 +209,12 @@ export function createServer({ wiki, port, engines }) {
 
       if (pathname === '/api/status' && req.method === 'GET') {
         return json(res, 200, {
-          folder: path.basename(root),
-          pages: Object.values(load(root).pages).map(p => p.path),
+          wikis: findWikis(dirs).map(({ id, root }) => ({
+            id, folder: path.basename(root),
+            pages: Object.values(load(root).pages).map(p => p.path),
+            job: jobs.has(id) && !busy ? jobs.get(id).view() : null,
+          })),
           engines: Object.values(engines).map(({ id, engine, version }) => ({ id, label: engine.label, version, install: `npm install -g ${engine.package}`, login: engine.login })),
-          job: job && !busy ? job.view() : null,
         });
       }
       if (pathname.startsWith('/api/')) {
@@ -210,13 +239,13 @@ export function createServer({ wiki, port, engines }) {
       else json(res, e.status || 500, { error: e.status ? e.message : 'Internal error' });
     }
   });
-  server.on('close', closeJob);
+  server.on('close', () => [...jobs.values()].forEach(closeJob));
   return server;
 }
 
-export async function serve({ wiki, port = 8791, bins, useApiKeys }) {
+export async function serve({ dirs, tools, port = 8791, bins, useApiKeys }) {
   const engines = await detectEngines({ bins, useApiKeys });
-  const server = createServer({ wiki, port, engines });
+  const server = createServer({ dirs, tools, port, engines });
   server.on('error', (e) => {
     console.error(e.code === 'EADDRINUSE' ? `error: port ${port} is in use. Stop the other server or pass --port` : `error: ${e.message}`);
     process.exit(1);
@@ -230,10 +259,10 @@ export async function serve({ wiki, port = 8791, bins, useApiKeys }) {
   }
   server.listen(port, '127.0.0.1', () => {
     console.log(`Atomic Docs      http://localhost:${port}`);
-    console.log(`Wiki             ${wiki.root}`);
+    for (const { root } of findWikis(dirs)) console.log(`Wiki             ${root}`);
     for (const { engine, version } of Object.values(engines)) {
       console.log(`${engine.label.padEnd(16)} ${version || `not found (npm install -g ${engine.package}, then ${engine.login})`}`);
     }
-    console.log('\nOpen the address in Chrome or Edge and choose the same folder. Ctrl+C to stop.');
+    console.log('\nOpen the address in Chrome or Edge and choose one of those folders. Ctrl+C to stop.');
   });
 }

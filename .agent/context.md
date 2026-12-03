@@ -26,6 +26,7 @@ El sistema implementa el patrón LLM Wiki (ver `README.md`).
 
 ## IA dentro de la app
 - `serve.mjs`: sirve la app (lista blanca de ficheros, CSP) y la API: `GET /api/status` y `POST /api/{ask, job/start, job/message, job/apply, job/discard}`. Solo acepta su propio Host y Origin. Los turnos de IA responden en NDJSON (`tool`, `start`, `delta`, `done`, `error`) y hay uno a la vez.
+- Varias wikis: `findWikis()` las busca en las carpetas de `serve` en cada petición; cada una tiene un `id` y como mucho un `Job`. La app la reconoce por nombre y páginas (`bridgeWiki()`) y guarda la conversación de cada una (`stashAi()`/`restoreAi()`).
 - `engines.mjs`: un motor = `invocation()` (argumentos con permisos mínimos) + `events()` (traduce su JSON). Se lanzan sin shell y sin claves de API. Al añadir o actualizar uno, comprobar con el programa real que no puede leer ni escribir fuera de la carpeta, ejecutar comandos ni usar la red.
 - `jobs.mjs`: la IA nunca escribe en la wiki real. `Job` copia `wiki/`, `raw/` y `AGENTS.md` a una carpeta temporal, calcula los cambios (solo páginas `.md` de `wiki/`, nunca `index.md` ni `log.md`) y `apply()` guarda los aceptados si el original no ha cambiado (todo o nada). Una página vaciada es un borrado. Fases: `plan` (solo ingest) → `review`.
 - UI en `app.js`, sección 11.6. Con un servidor estático `/api/status` no existe: no se muestra nada de IA y el resto funciona igual. Las respuestas se muestran sin imágenes y las propuestas sin imágenes de la web.
@@ -33,6 +34,8 @@ El sistema implementa el patrón LLM Wiki (ver `README.md`).
 ## Consideraciones de Diseño
 - Nada se carga de otros servidores: librerías, iconos y `tailwind.css` (generado) están en `vendor/`.
 - Imágenes de las páginas: `sanitizeHtml()` les quita el `src` local y `loadImages()`/`showImage()` las leen de la carpeta (`WikiCore.resolveFile`). El editor usa `ImageWidget`.
+- Wikis: `wikis` (IndexedDB) guarda los handles de las carpetas abiertas; `openWiki()` es la única entrada para abrir una y `useDirectory()` limpia el estado de la anterior.
+- Documentos nuevos en `raw/`: `WikiCore.sourceDoc()` (nombre y contenido) y `#sourceModal`.
 - Fuentes pendientes: `WikiCore.pendingSources()` e `ingestPrompt()`; UI en `openInbox()` y `addSources()` (nunca reemplaza ficheros de `raw/`).
 - El HTML de las páginas pasa siempre por `sanitizeHtml()` y las URL por `WikiCore.isSafeUrl()`. Nada de `onclick` con datos interpolados: usar `data-*`.
 - `renderIndex` no incluye fechas ni totales, para que git pueda fusionar el índice.

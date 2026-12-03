@@ -34,9 +34,10 @@ Usage: node wiki.mjs <command> [args] [--root DIR]
   lint [--json]                 Health check (exit code 1 if there are errors)
   log <op> <title> [--note TEXT ...]
                                 Append an entry to wiki/log.md
-  serve [dir] [--port N] [--copilot-bin PATH] [--claude-bin PATH] [--codex-bin PATH] [--use-api-keys]
+  serve [dir ...] [--port N] [--copilot-bin PATH] [--claude-bin PATH] [--codex-bin PATH] [--use-api-keys]
                                 Open the app at http://localhost:8791 with AI: your GitHub Copilot,
-                                Claude Code or Codex (run it from the Atomic Docs folder)
+                                Claude Code or Codex (run it from the Atomic Docs folder).
+                                Pass one wiki, several, or a folder that holds wikis
   stats                         Page counts, tokens and health summary
 `;
 
@@ -350,16 +351,18 @@ const commands = {
     console.log(`Logged to ${rel(root, file)}`);
   },
 
-  async serve(root, [dir], flags) {
-    const target = path.resolve(dir || root);
-    if (!fs.existsSync(path.join(target, W.WIKI_DIR))) return fail(`${target} is not a wiki. Pass its folder: node wiki.mjs serve ~/my-wiki`);
-    if (!fs.existsSync(path.join(SCRIPT_DIR, 'serve.mjs'))) return fail(`run it from the Atomic Docs folder: node wiki.mjs serve "${target}"`);
-    const port = Number(flags.port) || 8791;
+  async serve(root, args, flags) {
+    const dirs = (args.length ? args : [root]).map(dir => path.resolve(dir));
+    const missing = dirs.find(dir => !fs.existsSync(dir));
+    if (missing) return fail(`${missing} does not exist`);
+    if (!fs.existsSync(path.join(SCRIPT_DIR, 'serve.mjs'))) return fail(`run it from the Atomic Docs folder: node wiki.mjs serve "${dirs[0]}"`);
+    const { serve, findWikis } = await import('./serve.mjs');
+    if (!findWikis(dirs).length) return fail(`there is no wiki in ${dirs.join(', ')}. Pass its folder: node wiki.mjs serve ~/my-wiki`);
     const text = (value) => (typeof value === 'string' ? value : undefined);
-    const { serve } = await import('./serve.mjs');
     await serve({
-      wiki: { root: fs.realpathSync(target), load, writeIndex, appendLog },
-      port,
+      dirs,
+      tools: { load, writeIndex, appendLog },
+      port: Number(flags.port) || 8791,
       bins: { copilot: text(flags['copilot-bin']), claude: text(flags['claude-bin']), codex: text(flags['codex-bin']) },
       useApiKeys: !!flags['use-api-keys'],
     });

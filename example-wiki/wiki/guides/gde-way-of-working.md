@@ -5,7 +5,7 @@ title: Way of working
 summary: How people and LLMs collaborate on this wiki: roles, the loop (capture, ingest, query, file back, lint), cadence, conventions and ready-to-use prompts.
 tags: [process, wiki]
 sources: []
-updated: 2026-12-03
+updated: 2026-12-02
 ---
 
 # Way of working
@@ -25,7 +25,8 @@ Everything starts at [[index]]: the catalog of every page, grouped by type.
 
 ## The loop
 
-1. **Capture** — drop the source on the app window, or copy it to `raw/` (PDF, clipped article, meeting notes). Name it
+1. **Capture** — write or paste it in *New Source* (`Ctrl/Cmd+Alt+N`), drop the file on the app
+   window, or copy it to `raw/` (PDF, clipped article, meeting notes). Name it
    `YYYY-MM-DD-topic.ext` and use subfolders if you like (`raw/articles/`, `raw/meetings/`).
    It stays in *Sources* until step 2.
 2. **Ingest** — ask the agent to ingest it: *Sources → Ingest* if the app has AI, *Copy prompt*
@@ -78,6 +79,7 @@ Links use the id, not the path, so moving a page never breaks them. When a folde
 | Run a command | `Ctrl/Cmd+P` (command palette) |
 | Graph of all pages | `Ctrl/Cmd+G` — click a node to open it |
 | Reading ⇄ editing | `Ctrl/Cmd+E` |
+| Change wiki | `Ctrl/Cmd+Alt+W`, or click the name of the folder |
 | Back / forward | `Ctrl/Cmd+Alt+←/→` |
 | Link a page | type `[[` and pick from the list |
 | Preview a link | hover it |

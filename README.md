@@ -111,6 +111,7 @@ El editor se comporta como Obsidian:
 | **Panel derecho** | Backlinks, enlaces salientes, **menciones sin enlazar** (botón *Link*), Outline y **grafo local** (profundidad 1–3) |
 | **Imágenes** | `![Texto](../../raw/assets/x.png)` o `![[x.png]]` se ven en edición y lectura; `![[x.png\|300]]` fija el ancho |
 | **Hover preview** | Pasa el ratón por cualquier `[[enlace]]` para ver la página sin abrirla |
+| **Varias wikis** | Clic en el nombre de la carpeta (o `⌘/Ctrl+Alt+W`): lista de las que has abierto, con un clic para cambiar. Puedes ponerles otro nombre o quitarlas de la lista |
 | **Historial** | `⌘/Ctrl+Alt+←/→` o los botones de ratón atrás/adelante |
 | **Enlaces** | `[[` autocompleta; rojos = página inexistente → clic para crearla; `⌘/Ctrl+clic` sigue un enlace en modo edición |
 | **Tags** | Clic en un `#tag` filtra la búsqueda (`tag:x`, `type:adr`) |
@@ -118,6 +119,9 @@ El editor se comporta como Obsidian:
 Además:
 
 - **New Page**: elige tipo y título; crea `wiki/<carpeta del tipo>/<prefijo><slug>.md` con plantilla y frontmatter.
+- **New Source** (`⌘/Ctrl+Alt+N`): escribe o pega texto (notas, un correo, un artículo) y se guarda como
+  `raw/AAAA-MM-DD-titulo.md`, con su URL y en la subcarpeta que elijas. Si lo cierras a medias, el borrador
+  se conserva.
 - **Sources**: bandeja de ficheros de `raw/` sin ingerir. Suelta ficheros en cualquier parte de la
   ventana (o *Add files*) para copiarlos a `raw/` y usa *Copy prompt* para pedirle la ingesta a tu
   agente. Nunca reemplaza una fuente existente.
@@ -147,11 +151,18 @@ node wiki.mjs serve ~/mi-wiki
 
 Abre http://localhost:8791, elige **la misma carpeta** con *Open Folder* y pulsa **AI**.
 
+Si tienes varias wikis, pásalas todas, o la carpeta que las contiene. Al cambiar de wiki en la app, la IA
+cambia también, y cada una conserva su conversación y sus cambios pendientes:
+
+```bash
+node wiki.mjs serve ~/wiki-trabajo ~/wiki-personal
+```
+
 | Qué | Dónde | Cómo funciona |
 |---|---|---|
 | **Preguntar** | *AI → Ask* | Responde citando las páginas. Admite preguntas de seguimiento |
 | **Guardar una respuesta** | *Save in the wiki*, bajo la respuesta | Crea o actualiza una página `syn-` o `adr-` |
-| **Ingerir una fuente** | *Sources → Ingest* | Propone ideas clave y plan de páginas; escribe cuando lo apruebas |
+| **Ingerir una fuente** | *Sources → Ingest*, o *New Source → Save and ingest* | Propone ideas clave y plan de páginas; escribe cuando lo apruebas |
 | **Arreglar problemas** | *Lint → Fix with AI* | Corrige lo que detecta el lint |
 | **Revisión a fondo** | *Lint → Deep review* | Busca contradicciones, duplicados y afirmaciones sin cita |
 | **Cualquier otro cambio** | *AI → Change the wiki* | «Fusiona estas dos páginas», «crea un mapa de facturación»… |

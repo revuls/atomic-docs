@@ -110,3 +110,20 @@ test('diffLines finds what changed', () => {
   assert.equal(show('a\r\nb\r\n', 'a\nb\n'), ' a\n b');
   assert.equal(show('a\na\n', 'a\n'), ' a\n-a');
 });
+
+test('sourceDoc turns any text into a document of raw/', () => {
+  const day = W.today();
+  const doc = W.sourceDoc({ title: 'Reunión: búsqueda', text: 'Hola\r\nadiós  ', url: ' https://x.y/a ', folder: 'Reuniones/Equipo A' });
+  assert.equal(doc.path, `raw/reuniones/equipo-a/${day}-reunion-busqueda.md`);
+  assert.equal(doc.content, `---\ntitle: "Reunión: búsqueda"\nurl: https://x.y/a\ndate: ${day}\n---\n\n# Reunión: búsqueda\n\nHola\nadiós\n`);
+  assert.equal(W.parseFrontmatter(doc.content).data.title, 'Reunión: búsqueda');
+
+  assert.equal(W.sourceDoc({ text: '\n## Plan de hoy\ntexto' }).title, 'Plan de hoy');
+  assert.equal(W.sourceDoc({ text: '日本語' }).path, `raw/${day}-note.md`);
+  assert.equal(W.sourceDoc({ text: 'x', folder: '../../etc' }).path, `raw/etc/${day}-x.md`);
+  assert.equal(W.sourceDoc({ text: '---\ntitle: Mine\n---\nbody' }).content, '---\ntitle: Mine\n---\nbody\n');
+  const noTitle = (text) => W.sourceDoc({ text }).content.split('---\n').pop();
+  assert.equal(noTitle('# Title\nbody'), '\n# Title\n\nbody\n');
+  assert.equal(noTitle('First line\n\nbody'), '\n# First line\n\nbody\n');
+  assert.equal(noTitle('x'.repeat(200)), `\n# ${'x'.repeat(120)}\n\n${'x'.repeat(200)}\n`, 'a long paragraph is kept whole');
+});
