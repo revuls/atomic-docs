@@ -158,6 +158,23 @@ cambia también, y cada una conserva su conversación y sus cambios pendientes:
 node wiki.mjs serve ~/wiki-trabajo ~/wiki-personal
 ```
 
+#### Abrirla con un icono, sin terminal
+
+Ejecuta esto una vez, desde la carpeta de Atomic Docs, con las rutas de tus wikis:
+
+```bash
+node wiki.mjs install ~/wiki-trabajo ~/wiki-personal
+```
+
+Aparecerá **Atomic Docs** entre las aplicaciones de tu equipo (en Linux, Mac y Windows). Al abrirla, arranca
+el servidor si hace falta y muestra la app en una ventana de Chrome o Edge.
+
+- Para apagar el servidor: clic en el nombre de la carpeta → *Stop server*. También se apaga solo 15 minutos
+  después de cerrar la app, salvo que haya un cambio de la IA sin guardar o descartar.
+- Repite `install` para cambiar las wikis, y también si mueves esta carpeta o actualizas Node.
+- Si algo falla, se abre una página con el motivo.
+- `node wiki.mjs uninstall` quita el icono y sus ajustes. No toca tus wikis.
+
 | Qué | Dónde | Cómo funciona |
 |---|---|---|
 | **Preguntar** | *AI → Ask* | Responde citando las páginas. Admite preguntas de seguimiento |
@@ -196,7 +213,7 @@ node .wiki/bin/wiki.mjs search "rate limiting"
 ```
 
 Comandos: `init`, `search`, `context`, `show`, `neighbors`, `tags`, `new`, `organize`, `index`, `lint`,
-`log`, `serve`, `stats` (`node wiki.mjs --help`). `lint` sale con código 1 si hay errores, útil en CI.
+`log`, `serve`, `install`, `uninstall`, `stats` (`node wiki.mjs --help`). `lint` sale con código 1 si hay errores, útil en CI.
 
 ### Actualizar una wiki existente
 
@@ -252,6 +269,7 @@ sin ingerir a propósito para ver el lint en acción.
 | `wiki.mjs` | CLI para agentes |
 | `serve.mjs` | Servidor local de la app y API para la IA |
 | `engines.mjs` | Copilot, Claude Code y Codex: permisos, argumentos y eventos de cada uno |
+| `launcher.mjs`, `icons/` | Icono para abrir la app sin terminal |
 | `jobs.mjs` | Cambios con IA: copia temporal, prompts, diferencias y guardado |
 | `editor.js` | Editor Live Preview (CodeMirror 6) |
 | `graph.js` | Vista de grafo (canvas + d3-force), global y local |

@@ -38,6 +38,9 @@ Usage: node wiki.mjs <command> [args] [--root DIR]
                                 Open the app at http://localhost:8791 with AI: your GitHub Copilot,
                                 Claude Code or Codex (run it from the Atomic Docs folder).
                                 Pass one wiki, several, or a folder that holds wikis
+  install [dir ...] [--port N]  Create an icon that starts the server for those wikis and opens the app
+  uninstall                     Remove that icon and its settings
+  open                          What the icon does
   stats                         Page counts, tokens and health summary
 `;
 
@@ -46,7 +49,7 @@ Usage: node wiki.mjs <command> [args] [--root DIR]
 function parseArgs(argv) {
   const positional = [];
   const flags = { note: [] };
-  const BOOLEAN = new Set(['json', 'upgrade', 'help', 'dry-run', 'use-api-keys']);
+  const BOOLEAN = new Set(['json', 'upgrade', 'help', 'dry-run', 'use-api-keys', 'idle-exit']);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith('--')) {
@@ -365,7 +368,33 @@ const commands = {
       port: Number(flags.port) || 8791,
       bins: { copilot: text(flags['copilot-bin']), claude: text(flags['claude-bin']), codex: text(flags['codex-bin']) },
       useApiKeys: !!flags['use-api-keys'],
+      idleExit: !!flags['idle-exit'],
     });
+  },
+
+  async install(root, args, flags) {
+    const launcher = await appModule('launcher.mjs');
+    if (!launcher) return;
+    const before = launcher.readConfig();
+    const dirs = args.length ? args.map(dir => path.resolve(dir)) : before?.dirs;
+    const { findWikis } = await import('./serve.mjs');
+    if (!dirs || !findWikis(dirs).length) return fail('pass the folders of your wikis: node wiki.mjs install ~/my-wiki');
+    const shortcut = launcher.install({ dirs, port: Number(flags.port) || before?.port || 8791 });
+    console.log(`Created ${shortcut}\n\nOpen "Atomic Docs" from the applications of your computer. It starts the server for:`);
+    for (const { root: wiki } of findWikis(dirs)) console.log(`  ${wiki}`);
+    console.log('\nRun install again to change the wikis, or if you move this folder or update Node.');
+  },
+
+  async uninstall() {
+    const launcher = await appModule('launcher.mjs');
+    if (!launcher) return;
+    const removed = launcher.uninstall();
+    console.log(removed.length ? `Removed:\n${removed.map(f => `  ${f}`).join('\n')}\n\nYour wikis have not been touched.` : 'It was not installed.');
+  },
+
+  async open() {
+    const launcher = await appModule('launcher.mjs');
+    if (launcher && !await launcher.open()) process.exitCode = 1;
   },
 
   stats(root) {
@@ -381,6 +410,12 @@ const commands = {
     console.log(`Links: ${pages.reduce((n, p) => n + p.links.length, 0)} · broken ${count('broken-link')} · orphans ${count('orphan')}`);
   },
 };
+
+// Parts that are only in the Atomic Docs folder, not in the copy inside each wiki.
+async function appModule(name) {
+  if (fs.existsSync(path.join(SCRIPT_DIR, name))) return import(`./${name}`);
+  fail('run this from the Atomic Docs folder');
+}
 
 function fail(msg) {
   console.error(`error: ${msg}`);

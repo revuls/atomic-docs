@@ -24,6 +24,7 @@ const CSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 's
 const MAX_QUESTION = 8000;
 const ASK_TIMEOUT = 5 * 60 * 1000;
 const JOB_TIMEOUT = 20 * 60 * 1000;
+const IDLE_MINUTES = 15;
 
 // --- SERVER ---
 
@@ -44,12 +45,14 @@ export function findWikis(dirs) {
 }
 
 // `tools` gives access to a wiki: { load(root), writeIndex(root, graph), appendLog(root, op, title, notes) }
-export function createServer({ dirs, tools, port, engines }) {
+// `onStop` is called when the person stops the server from the app.
+export function createServer({ dirs, tools, port, engines, onStop = () => {} }) {
   const { load } = tools;
   const hosts = new Set([`localhost:${port}`, `127.0.0.1:${port}`]);
   const origins = new Set([...hosts].map(h => `http://${h}`));
   const sessions = new Map(); // Conversations started here -> engine and wiki: no other can be resumed
   const jobs = new Map(); // Wiki id -> the change being prepared or reviewed in it
+  let lastUse = 0; // Minutes without requests, for --idle-exit
   let busy = false; // One turn at a time: they spend the person's plan
 
   const json = (res, status, body) => {
@@ -199,12 +202,22 @@ export function createServer({ dirs, tools, port, engines }) {
       closeJob(currentJob(body));
       json(res, 200, {});
     },
+
+    async stop(body, res) {
+      res.on('finish', onStop);
+      json(res, 200, {});
+    },
+
+    async ping(body, res) { // Sent by every open page: the server is in use
+      json(res, 200, {});
+    },
   };
 
   const server = http.createServer(async (req, res) => {
     try {
       // Only this page may talk to the server: other sites, and domains pointing here, may not
       if (!hosts.has(req.headers.host)) throw bad('Forbidden', 403);
+      lastUse = 0;
       const { pathname } = new URL(req.url, 'http://localhost');
 
       if (pathname === '/api/status' && req.method === 'GET') {
@@ -240,23 +253,28 @@ export function createServer({ dirs, tools, port, engines }) {
     }
   });
   server.on('close', () => [...jobs.values()].forEach(closeJob));
+  // Counts minutes awake, so that a laptop that was asleep does not seem idle
+  server.idleMinute = () => {
+    lastUse = busy || jobs.size ? 0 : lastUse + 1;
+    return lastUse >= IDLE_MINUTES;
+  };
   return server;
 }
 
-export async function serve({ dirs, tools, port = 8791, bins, useApiKeys }) {
+export async function serve({ dirs, tools, port = 8791, bins, useApiKeys, idleExit }) {
   const engines = await detectEngines({ bins, useApiKeys });
-  const server = createServer({ dirs, tools, port, engines });
+  const stop = () => { // Stops the engine and deletes the temporary copies
+    server.close(() => process.exit(0));
+    server.closeAllConnections();
+    setTimeout(() => process.exit(0), 4000).unref();
+  };
+  const server = createServer({ dirs, tools, port, engines, onStop: stop });
   server.on('error', (e) => {
     console.error(e.code === 'EADDRINUSE' ? `error: port ${port} is in use. Stop the other server or pass --port` : `error: ${e.message}`);
     process.exit(1);
   });
-  for (const signal of ['SIGINT', 'SIGTERM']) {
-    process.on(signal, () => { // Stops the engine and deletes the temporary copy
-      server.close(() => process.exit(0));
-      server.closeAllConnections();
-      setTimeout(() => process.exit(0), 4000).unref();
-    });
-  }
+  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, stop);
+  if (idleExit) setInterval(() => { if (server.idleMinute()) stop(); }, 60000).unref(); // Nobody sees a terminal to close it
   server.listen(port, '127.0.0.1', () => {
     console.log(`Atomic Docs      http://localhost:${port}`);
     for (const { root } of findWikis(dirs)) console.log(`Wiki             ${root}`);

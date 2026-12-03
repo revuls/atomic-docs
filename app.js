@@ -2008,6 +2008,7 @@ const commands = [
   { label: 'Init wiki in this folder', icon: 'fa-wand-magic-sparkles', run: () => initWiki() },
   { label: 'Organize pages into folders', icon: 'fa-folder-tree', run: () => organizePages() },
   { label: 'Update wiki to the latest layout (AGENTS.md, CLAUDE.md, folders)', icon: 'fa-file-arrow-up', run: () => updateSchema() },
+  { label: 'Stop server', icon: 'fa-power-off', run: () => (bridge ? stopServer() : showToast('The server is not running.')) },
   { label: 'Save', hint: '⌘S', icon: 'fa-save', run: () => saveCurrentDoc() },
   { label: 'Delete current page', icon: 'fa-trash', run: () => deleteCurrentDoc() },
   { label: 'Open folder…', icon: 'fa-folder-open', run: () => openFolder() },
@@ -2540,7 +2541,7 @@ async function checkBridge() {
   } catch {
     bridge = null; // Plain static server: everything else works the same
   }
-  document.getElementById('askBtn').classList.toggle('hidden', !bridge);
+  for (const id of ['askBtn', 'stopServerBtn']) document.getElementById(id).classList.toggle('hidden', !bridge);
   document.querySelectorAll('[data-needs-ai]').forEach(el => el.classList.toggle('hidden', !aiReady()));
   if (!bridge) return;
 
@@ -2551,6 +2552,39 @@ async function checkBridge() {
   askEngine.value = chosen ? chosen.id : '';
   askModel.value = chosen ? prefs.get(`aiModel.${chosen.id}`, '') : '';
   if (!askRun) job = bridgeWiki()?.job || null; // Survives a page reload
+}
+
+// Tells the server that the app is in use (it turns itself off when nobody does), and notices
+// when it stops or comes back. Never runs with a plain static server.
+function keepServerAwake() {
+  if (!bridge) return;
+  setInterval(async () => {
+    const alive = await post('ping', {}).then(() => true, () => false);
+    if (alive === !!bridge || askRun) return;
+    await checkBridge();
+    renderAsk();
+    if (graph) renderInbox();
+  }, 60000);
+}
+
+async function stopServer() {
+  const open = bridge?.wikis.some(w => w.job) || job;
+  const warning = askRun ? '\n\nThe AI is still working: it will be stopped.' : open ? '\n\nThere is a change of the AI that you have not saved: it will be lost.' : '';
+  if (!confirm(`Stop the server?\n\nYou can go on reading and editing in this window, without AI.${warning}`)) return;
+  if (askRun) askRun.controller.abort();
+  try {
+    await post('stop', {});
+  } catch (e) {
+    console.error(e);
+    return showToast('The server could not be stopped.');
+  }
+  bridge = null;
+  job = null;
+  closeWikis();
+  toggleAsk(false);
+  document.querySelectorAll('#askBtn, #stopServerBtn, [data-needs-ai]').forEach(el => el.classList.add('hidden'));
+  if (graph) renderInbox();
+  showToast('Server stopped. Open Atomic Docs again to use AI.');
 }
 
 // The server knows the wikis by their path, which the browser hides: find the one open here by
@@ -2611,20 +2645,20 @@ function toggleAsk(show = !isAskOpen()) {
 }
 
 function openAi(mode) {
-  if (!bridge) return showToast('Start the app with "node wiki.mjs serve" to use AI.');
+  if (!bridge) return showToast('AI needs the server: open Atomic Docs from its icon, or run "node wiki.mjs serve".');
   askMode = mode;
   toggleAsk(true);
 }
 
 function bridgeProblem() {
-  if (!bridge) return 'The server is not running. Start it again with "node wiki.mjs serve".';
+  if (!bridge) return 'The server is not running. Open Atomic Docs from its icon, or run "node wiki.mjs serve".';
   if (!aiReady()) {
     return `No AI engine was found. Install one, sign in and restart the server:\n${bridge.engines.map(e => `\n${e.label}: ${e.install}, then ${e.login}`).join('')}`;
   }
   const names = bridge.wikis.map(w => `"${w.folder}"`).join(', ');
   if (!directoryHandle || !graph) return `Open a wiki first. The server has: ${names}.`;
   if (!bridgeWiki()) {
-    return `The server does not have the folder open here, "${directoryHandle.name}", or it has other pages. It has: ${names}.\n\nOpen one of those, or restart the server adding the path of this one:\nnode wiki.mjs serve <wiki> <another wiki>`;
+    return `The server does not have the folder open here, "${directoryHandle.name}", or it has other pages. It has: ${names}.\n\nOpen one of those, or add the path of this one and start the server again:\nnode wiki.mjs serve <wiki> <another wiki>\n(with the icon: node wiki.mjs install <wiki> <another wiki>)`;
   }
   return '';
 }
@@ -3075,7 +3109,7 @@ window.addEventListener('DOMContentLoaded', async () => {
    document.getElementById('fileList').innerHTML = '';
    initEditor();
    setViewMode(prefs.get('viewMode', 'live'));
-   checkBridge();
+   checkBridge().then(keepServerAwake);
    await loadWikis();
    watchDisk();
 });

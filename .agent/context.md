@@ -29,6 +29,7 @@ El sistema implementa el patrón LLM Wiki (ver `README.md`).
 - Varias wikis: `findWikis()` las busca en las carpetas de `serve` en cada petición; cada una tiene un `id` y como mucho un `Job`. La app la reconoce por nombre y páginas (`bridgeWiki()`) y guarda la conversación de cada una (`stashAi()`/`restoreAi()`).
 - `engines.mjs`: un motor = `invocation()` (argumentos con permisos mínimos) + `events()` (traduce su JSON). Se lanzan sin shell y sin claves de API. Al añadir o actualizar uno, comprobar con el programa real que no puede leer ni escribir fuera de la carpeta, ejecutar comandos ni usar la red.
 - `jobs.mjs`: la IA nunca escribe en la wiki real. `Job` copia `wiki/`, `raw/` y `AGENTS.md` a una carpeta temporal, calcula los cambios (solo páginas `.md` de `wiki/`, nunca `index.md` ni `log.md`) y `apply()` guarda los aceptados si el original no ha cambiado (todo o nada). Una página vaciada es un borrado. Fases: `plan` (solo ingest) → `review`.
+- `launcher.mjs`: `install` crea el acceso directo de cada sistema y guarda wikis, puerto y `PATH` (las apps gráficas no heredan el de la terminal); el icono ejecuta `wiki.mjs open`. Arranca el servidor con `--idle-exit`: se apaga tras 15 minutos sin peticiones (la app envía `ping` cada minuto). Los errores se muestran como página, porque no hay terminal.
 - UI en `app.js`, sección 11.6. Con un servidor estático `/api/status` no existe: no se muestra nada de IA y el resto funciona igual. Las respuestas se muestran sin imágenes y las propuestas sin imágenes de la web.
 
 ## Consideraciones de Diseño
